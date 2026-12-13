@@ -1,3 +1,4 @@
+from datetime import date
 from http.client import HTTPConnection
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ from dados import SCHEMA, conectar, preparar
 from conciliacao import fila, registrar_conciliacao
 from financeiro import data_valida, mes_valido, resumo
 from importar_planilha import salvar
+from padroes import vencimentos_da_serie
 
 
 class OrcamentoTest(unittest.TestCase):
@@ -54,6 +56,9 @@ class OrcamentoTest(unittest.TestCase):
         self.assertIn('lang="pt-BR" spellcheck="true"', painel)
         self.assertIn('data-calendario="month"', painel)
         self.assertIn('aria-label="Abrir calendário"', painel)
+        self.assertIn('Ciclo do lançamento', painel)
+        self.assertIn('Repetir até', painel)
+        self.assertNotIn('Quantidade de meses', painel)
         self.assertEqual(solicitar('/calendario.js')[0].getheader('Content-Type'), 'text/javascript; charset=utf-8')
         self.assertEqual(solicitar('/estilo.css')[0].status, 200)
         csrf = re.search(r'name="csrf" value="(\w+)"', painel)[1]
@@ -80,7 +85,7 @@ class OrcamentoTest(unittest.TestCase):
             postar('/encerrar', mes)
 
         conta = postar('/conta', tipo_conta=alimento, descricao='Mercado de abril',
-                       vencimento='30/04/2020', previsto='80', confirmado='', variavel=1, repeticoes=2).split('/')[-1]
+                       vencimento='30/04/2020', previsto='80', confirmado='', variavel=1, ciclo='mensal', limite='30/05/2020').split('/')[-1]
         postar('/confirmado', conta=conta, valor='100')
         postar('/pagamento', conta=conta, data='29042020', valor='40')
         with conectar(self.banco) as db:
@@ -224,6 +229,20 @@ class OrcamentoTest(unittest.TestCase):
             data_valida('29/02/2023')
         with self.assertRaisesRegex(ValueError, 'MM/AAAA'):
             mes_valido('13/2024')
+
+    def test_ciclos_respeitam_data_limite_e_meses_curtos(self):
+        inicio = date(2024, 1, 31)
+        self.assertEqual(vencimentos_da_serie(inicio, 'unico'), ['2024-01-31'])
+        self.assertEqual(vencimentos_da_serie(inicio, 'mensal', date(2024, 3, 30)), ['2024-01-31', '2024-02-29'])
+        self.assertEqual(vencimentos_da_serie(inicio, 'mensal', date(2024, 3, 31)), ['2024-01-31', '2024-02-29', '2024-03-31'])
+        self.assertEqual(vencimentos_da_serie(date(2024, 2, 29), 'anual', date(2028, 2, 29)),
+                         ['2024-02-29', '2025-02-28', '2026-02-28', '2027-02-28', '2028-02-29'])
+        with self.assertRaisesRegex(ValueError, 'data-limite'):
+            vencimentos_da_serie(inicio, 'anual', date(2024, 1, 30))
+        with self.assertRaisesRegex(ValueError, 'até que data'):
+            vencimentos_da_serie(inicio, 'mensal')
+        with self.assertRaisesRegex(ValueError, '120 lançamentos'):
+            vencimentos_da_serie(inicio, 'mensal', date(2035, 1, 31))
 
     def test_migracao_do_catalogo_preserva_lancamento_e_pagamento(self):
         antigo = self.banco.with_name('antigo.sqlite3')

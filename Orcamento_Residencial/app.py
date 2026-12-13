@@ -1,5 +1,4 @@
 import argparse
-from calendar import monthrange
 from datetime import date
 from getpass import getpass
 from http.cookies import CookieError, SimpleCookie
@@ -14,7 +13,7 @@ from dados import PASTA, acesso_configurado, chave, conectar, criar_sessao, prep
 from conciliacao import buscar_lancamento, estornar, fila, historico_conciliacao, movimentos, registrar_baixa, registrar_conciliacao
 from financeiro import centavos, data_valida, hoje, mes_valido, resumo
 from historico import grade_mensal
-from padroes import buscar, listar, reajustes, vincular_ou_gerar
+from padroes import buscar, listar, reajustes, vencimento_deslocado, vencimentos_da_serie, vincular_ou_gerar
 from telas import configurar_senha, detalhe, login, painel
 from telas_planejamento import detalhe_padrao, lista_padroes, pagina_conciliacao, pagina_tipos, visao_ampla
 from tipos_conta import buscar_tipo, cadastrar_tipo, listar_tipos
@@ -273,20 +272,22 @@ class Aplicacao(BaseHTTPRequestHandler):
             classe = buscar_tipo(db, casa, f.get('tipo_conta'))
             tipo = classe['natureza']
             vencimento = date.fromisoformat(data_valida(f['vencimento']))
-            repeticoes = int(f.get('repeticoes') or '1')
-            if not 1 <= repeticoes <= 120:
-                raise ValueError('Informe de 1 a 120 lançamentos mensais.')
+            if 'ciclo' not in f and f.get('repeticoes'):
+                # Formulários que já estavam abertos ainda podem enviar a antiga contagem.
+                repeticoes = int(f['repeticoes'])
+                if not 1 <= repeticoes <= 120:
+                    raise ValueError('Informe de 1 a 120 lançamentos mensais.')
+                datas = [vencimento_deslocado(vencimento, n) for n in range(repeticoes)]
+            else:
+                limite = date.fromisoformat(data_valida(f['limite'])) if f.get('limite', '').strip() else None
+                datas = vencimentos_da_serie(vencimento, f.get('ciclo', 'unico'), limite)
             valor = centavos(f['previsto'])
             confirmado = centavos(f['confirmado']) if f.get('confirmado') else None
             identificacao = (casa, tipo, texto_curto(f['descricao']), classe['nome'],
                              texto_curto(f.get('pessoa') or 'Casa'), texto_curto(f.get('meio') or 'A definir'))
             programada, variavel, pontual = classificacao_despesa(tipo, f)
             primeiro_id = None
-            for n in range(repeticoes):
-                ano, mes_zero = divmod(vencimento.year * 12 + vencimento.month - 1 + n, 12)
-                mes_num = mes_zero + 1
-                dia = min(vencimento.day, monthrange(ano, mes_num)[1])
-                data = date(ano, mes_num, dia).isoformat()
+            for n, data in enumerate(datas):
                 cursor = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,previsto,confirmado,
                                                             variavel,pontual,tipo_conta_id,programada)
                                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',

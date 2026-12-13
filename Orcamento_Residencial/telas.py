@@ -2,6 +2,7 @@ from html import escape
 
 from financeiro import dinheiro
 from conciliacao import SITUACOES, falta_liquidar, valor_considerado
+from padroes import CICLOS_LANCAMENTO
 from tipos_conta import grupo_despesa
 
 
@@ -183,6 +184,7 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
         recortes += (f'<li>{dinheiro(d["incerto"])} de faturas <a href="/conciliacao?mes={mes}">a conciliar</a> '
                      'fora das pendências projetadas.</li>')
     recortes = f'<ul class="aviso recortes">{recortes}</ul>' if recortes else ''
+    opcoes_ciclo = ''.join(f'<option value="{chave}">{rotulo}</option>' for chave, rotulo in CICLOS_LANCAMENTO.items())
     return pagina(periodo, f'''<header>{marca()}<form method="post" action="/sair">{ctx}<button class="secundario">Sair</button></form></header>
     <div class="hero"><div><p class="rotulo">VISÃO MENSAL</p><h1>{periodo}</h1></div>
     <form class="linha" method="get">{campo_data('mes','Período',mes,True)}<button class="secundario">Ver mês</button></form></div>
@@ -203,7 +205,9 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
     {campo_valor('previsto','Valor previsto')}{campo_valor('confirmado','Valor confirmado',False)}
     {campo_texto('pessoa','Pessoa','Casa')}
     {campo_texto('meio','Conta, cartão ou meio de pagamento','Ex.: Cartão principal')}
-    <label>Quantidade de meses<input type="number" name="repeticoes" min="1" max="120" value="1" required></label>
+    <label>Ciclo do lançamento<select name="ciclo" data-ciclo-lancamento>{opcoes_ciclo}</select></label>
+    <div data-limite-ciclo>{campo_data('limite','Repetir até','',requerido=False)}
+    <small>Inclui os vencimentos que caírem até essa data.</small></div>
     {campos_despesa()}
     <div><button>Salvar lançamento</button></div></form></details></section>
     <section class="bloco" id="projecao"><h2>Projeção variável</h2><p>Meses completos usados na média · {base}</p>

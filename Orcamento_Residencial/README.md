@@ -30,7 +30,7 @@ Os testes automatizados rodam com `python -m unittest -v` e usam um banco tempor
 - O fluxo em caixa usa as datas dos recebimentos e pagamentos. A lista de compromissos usa o mês de vencimento e considera as baixas até o fim do mês consultado ou até hoje, o que vier primeiro. Nenhum desses indicadores inclui saldo bancário inicial.
 - A reserva variável considera até três meses anteriores marcados como completos. Usa o valor confirmado de cada fatura quando disponível e, nos demais casos, o que já foi pago. Gastos pontuais ficam fora da média. Se uma categoria teve gasto em parte dos meses completos, os demais entram com zero. Ajustes manuais valem para o mês escolhido.
 - A reserva adicional cobre apenas a parcela da estimativa que ainda não está representada por despesas variáveis da categoria. A projeção do mês corrente também inclui despesas pendentes de meses anteriores. É uma previsão por mês, com os atrasos acumulados atribuídos uma vez ao mês corrente. Faturas a conciliar ficam fora desse total enquanto são verificadas.
-- Para compromissos recorrentes, a quantidade de meses gera um lançamento por mês. Um vencimento no dia 31 passa para o último dia nos meses mais curtos.
+- Em **Novo lançamento**, use o ciclo **Único** para uma conta avulsa. Para uma série mensal ou anual, use **Repetir até** para indicar a data-limite, inclusive. O intervalo parte do primeiro vencimento. Quando o dia não existe no mês correspondente, o vencimento cai no último dia daquele mês.
 
 ## Padrões mensais com reajustes
 

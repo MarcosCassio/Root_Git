@@ -12,6 +12,21 @@ for (const seletor of document.querySelectorAll('[data-tipo-conta]')) {
     atualizar();
 }
 
+for (const seletor of document.querySelectorAll('[data-ciclo-lancamento]')) {
+    const limite = seletor.form.querySelector('[data-limite-ciclo]');
+    const data = limite.querySelector('input[name="limite"]');
+
+    function atualizarLimite() {
+        const repete = seletor.value !== 'unico';
+        limite.hidden = !repete;
+        data.disabled = !repete;
+        data.required = repete;
+    }
+
+    seletor.addEventListener('change', atualizarLimite);
+    atualizarLimite();
+}
+
 const novoLancamento = document.getElementById('novo-lancamento');
 document.querySelector('a[href="#novo-lancamento"]')?.addEventListener('click', () => {
     if (novoLancamento) novoLancamento.open = true;

@@ -1,4 +1,8 @@
 from calendar import monthrange
+from datetime import date
+
+
+CICLOS_LANCAMENTO = {'unico': 'Único', 'mensal': 'Mensal', 'anual': 'Anual'}
 
 
 def buscar(db, casa, padrao_id):
@@ -37,6 +41,36 @@ def vigentes(db, casa, mes):
 def vencimento_do_mes(mes, dia):
     ano, numero = map(int, mes.split('-'))
     return f'{mes}-{min(dia, monthrange(ano, numero)[1]):02d}'
+
+
+def vencimento_deslocado(inicio, meses):
+    ano, indice = divmod(inicio.year * 12 + inicio.month - 1 + meses, 12)
+    if ano > 9999:
+        raise ValueError('O período ultrapassa os limites do calendário.')
+    return vencimento_do_mes(f'{ano:04d}-{indice + 1:02d}', inicio.day)
+
+
+def vencimentos_da_serie(inicio, ciclo, limite=None):
+    if ciclo not in CICLOS_LANCAMENTO:
+        raise ValueError('Selecione um ciclo válido para o lançamento.')
+    if ciclo == 'unico':
+        if limite:
+            raise ValueError('Escolha um ciclo mensal ou anual para usar a data-limite.')
+        return [inicio.isoformat()]
+    if limite is None:
+        raise ValueError('Informe até que data deseja repetir o lançamento.')
+    if limite < inicio:
+        raise ValueError('A data-limite precisa ser igual ou posterior ao primeiro vencimento.')
+
+    passo = 1 if ciclo == 'mensal' else 12
+    intervalo = (limite.year - inicio.year) * 12 + limite.month - inicio.month
+    quantidade = intervalo // passo + 1
+    ultimo = vencimento_deslocado(inicio, (quantidade - 1) * passo)
+    if date.fromisoformat(ultimo) > limite:
+        quantidade -= 1
+    if quantidade > 120:
+        raise ValueError('A série pode ter até 120 lançamentos.')
+    return [vencimento_deslocado(inicio, n * passo) for n in range(quantidade)]
 
 
 def possivelmente_duplicado(padrao, conta):
