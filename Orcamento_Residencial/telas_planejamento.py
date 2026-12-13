@@ -1,6 +1,7 @@
 from html import escape
 
 from financeiro import dinheiro
+from conciliacao import falta_liquidar, valor_considerado
 from historico import deslocar_mes
 from telas import MESES, campo_data, campo_texto, campo_valor, campos_despesa, contexto, data_br, marca, pagina, seletor_tipos, tabela, valor
 from tipos_conta import grupo_despesa
@@ -13,7 +14,26 @@ def mes_nome(mes):
 def topo(mes):
     return (f'<header>{marca()}<nav aria-label="Orçamento"><a href="/?mes={mes}">Painel</a>'
             f'<a href="/padroes?mes={mes}">Padrões mensais</a><a href="/tipos?mes={mes}">Tipos de conta</a>'
-            f'<a href="/historico?mes={mes}">Visão ampla</a></nav></header>')
+            f'<a href="/historico?mes={mes}">Visão ampla</a><a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>')
+
+
+def pagina_conciliacao(mes, contas, ano):
+    anos = sorted({c['vencimento'][:4] for c in contas}, reverse=True)
+    visiveis = [c for c in contas if c['vencimento'][:4] == ano] if ano in anos else contas
+    opcoes = ''.join(f'<option value="{a}"{" selected" if ano == a else ""}>{a}</option>' for a in anos)
+    linhas = [(f'<a href="/conta/{c["id"]}#conciliacao"><strong>{escape(c["descricao"])}</strong></a>'
+               f'<small>{escape(c["categoria"])} · {escape(c["pessoa"])}</small>',
+               data_br(c['vencimento']), dinheiro(valor_considerado(c)), dinheiro(c['pago']),
+               dinheiro(falta_liquidar(c))) for c in visiveis]
+    return pagina('A conciliar', f'''{topo(mes)}<div class="hero"><div><h1>A conciliar</h1>
+    <p>Confira as faturas cujo pagamento ou situação ainda não está claro.</p></div></div>
+    <section class="bloco"><div class="titulo"><div><h2>{len(visiveis)} faturas para conferir</h2>
+    <p>Diferença ainda sem baixa no período exibido: {dinheiro(sum(falta_liquidar(c) for c in visiveis))}.</p></div>
+    <form class="linha" method="get"><input name="mes" type="hidden" value="{mes}">
+    <label>Ano de vencimento<select name="ano"><option value="">Todos</option>{opcoes}</select></label>
+    <button class="secundario">Filtrar</button></form></div>
+    <p>Abra a fatura para informar um pagamento, confirmar que ainda está em aberto ou encerrar a pendência com um motivo.</p>
+    {tabela(('Fatura','Vencimento','Valor da conta','Já pago','A conferir'), linhas, 'Nenhuma fatura a conciliar.')}</section>''')
 
 
 def pagina_tipos(mes, tipos, csrf, erro=''):
@@ -101,6 +121,10 @@ def celula_historico(registros, mes, modo):
             continue
         total = r['confirmado'] if r['confirmado'] is not None else r['previsto']
         estado = 'Confirmado' if r['confirmado'] is not None else 'Previsto'
+        if r['situacao'] == 'a_conciliar' and falta_liquidar(r):
+            estado = 'A conciliar'
+        elif r['situacao'] == 'sem_pendencia':
+            estado = 'Sem pendência'
         grupo = f' · {grupo_despesa(r).lower()}' if r['tipo'] == 'despesa' else ''
         verbo = 'Recebido' if r['tipo'] == 'receita' else 'Pago'
         mostra_previsao = f'<small>Previsto {dinheiro(r["previsto"])}</small>' if r['previsto'] and total != r['previsto'] else ''
@@ -129,7 +153,7 @@ def visao_ampla(meses, grupos, tamanho, modo, revisar):
         except ValueError:
             continue
         controles.append(f'<a href="/historico?mes={alvo}&amp;janela={tamanho}&amp;modo={modo}">{rotulo}</a>')
-    nota = ('Cada célula mostra os lançamentos do mês de vencimento, com seus pagamentos vinculados.' if modo == 'lancamentos'
+    nota = ('Cada célula mostra os lançamentos do mês de vencimento e as baixas registradas até o fim do mês.' if modo == 'lancamentos'
             else 'Cada célula mostra cada pagamento ou recebimento no mês em que ocorreu.')
     if revisar:
         nota += ' Possíveis duplicidades permanecem sinalizadas no painel mensal.'

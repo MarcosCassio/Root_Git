@@ -47,9 +47,21 @@ CREATE TABLE IF NOT EXISTS padrao_lancamento (
     padrao_id INTEGER NOT NULL REFERENCES padrao(id), mes TEXT NOT NULL,
     conta_id INTEGER NOT NULL UNIQUE REFERENCES conta(id), PRIMARY KEY(padrao_id,mes)
 );
+CREATE TABLE IF NOT EXISTS conciliacao_conta (
+    id INTEGER PRIMARY KEY, conta_id INTEGER NOT NULL REFERENCES conta(id), data TEXT NOT NULL,
+    situacao TEXT NOT NULL CHECK(situacao IN ('a_conciliar','em_aberto','sem_pendencia')), motivo TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS estorno_pagamento (
+    pagamento_id INTEGER PRIMARY KEY REFERENCES pagamento(id), data TEXT NOT NULL, motivo TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS pagamento_ativo AS
+    SELECT p.* FROM pagamento p WHERE NOT EXISTS (
+        SELECT 1 FROM estorno_pagamento e WHERE e.pagamento_id=p.id
+    );
 CREATE INDEX IF NOT EXISTS conta_casa_data ON conta(casa_id,vencimento);
 CREATE INDEX IF NOT EXISTS pagamento_conta ON pagamento(conta_id);
 CREATE INDEX IF NOT EXISTS padrao_valor_vigencia ON padrao_valor(padrao_id,vigencia DESC,id DESC);
+CREATE INDEX IF NOT EXISTS conciliacao_conta_data ON conciliacao_conta(conta_id,data DESC,id DESC);
 '''
 
 
@@ -99,6 +111,21 @@ def migrar_tipos_conta(db):
     db.execute('PRAGMA user_version=1')
 
 
+def migrar_conciliacao(db):
+    if db.execute('PRAGMA user_version').fetchone()[0] >= 2:
+        return
+    db.execute('ALTER TABLE pagamento ADD COLUMN operacao TEXT')
+    db.execute('CREATE UNIQUE INDEX pagamento_operacao ON pagamento(conta_id,operacao)')
+    db.execute('CREATE INDEX pagamento_data ON pagamento(data)')
+    # Fatura importada comprova cobrança. Uma baixa exige evidência separada.
+    db.execute('''INSERT INTO conciliacao_conta(conta_id,data,situacao,motivo)
+                  SELECT c.id,c.vencimento,'a_conciliar','Fatura importada sem baixa integral registrada.'
+                  FROM conta c WHERE c.tipo='despesa' AND c.confirmado>0
+                    AND EXISTS (SELECT 1 FROM importacao i WHERE i.conta_id=c.id AND i.casa_id=c.casa_id)
+                    AND c.confirmado > COALESCE((SELECT SUM(p.valor) FROM pagamento_ativo p WHERE p.conta_id=c.id),0)''')
+    db.execute('PRAGMA user_version=2')
+
+
 def primeiro_acesso(db, senha):
     sal = secrets.token_bytes(16)
     segredo = derivar(senha, sal)
@@ -116,6 +143,7 @@ def preparar(arquivo, senha=None):
     with conectar(arquivo) as db:
         db.executescript(SCHEMA)
         migrar_tipos_conta(db)
+        migrar_conciliacao(db)
         if senha is None:
             return acesso_configurado(db)
         if len(senha) < 12:

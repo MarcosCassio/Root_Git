@@ -11,3 +11,8 @@ for (const seletor of document.querySelectorAll('[data-tipo-conta]')) {
     seletor.addEventListener('change', atualizar);
     atualizar();
 }
+
+const novoLancamento = document.getElementById('novo-lancamento');
+document.querySelector('a[href="#novo-lancamento"]')?.addEventListener('click', () => {
+    if (novoLancamento) novoLancamento.open = true;
+});

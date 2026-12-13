@@ -1,0 +1,90 @@
+import re
+
+
+SITUACOES = {
+    'a_conciliar': 'A conciliar',
+    'em_aberto': 'Em aberto confirmado',
+    'sem_pendencia': 'Sem pendência',
+}
+
+
+def valor_considerado(conta):
+    return conta['confirmado'] if conta['confirmado'] is not None else conta['previsto']
+
+
+def falta_liquidar(conta):
+    return max(0, valor_considerado(conta) - conta['pago'])
+
+
+def contas_no_corte(db, casa, corte, fim, inicio=None):
+    periodo = 'c.vencimento<=?' if inicio is None else 'c.vencimento BETWEEN ? AND ?'
+    datas = (fim,) if inicio is None else (inicio, fim)
+    return db.execute(f'''
+        SELECT c.*, l.padrao_id,
+            COALESCE((SELECT SUM(p.valor) FROM pagamento_ativo p WHERE p.conta_id=c.id AND p.data<=?),0) pago,
+            COALESCE((SELECT r.situacao FROM conciliacao_conta r WHERE r.conta_id=c.id AND r.data<=?
+                      ORDER BY r.data DESC,r.id DESC LIMIT 1),'normal') situacao
+        FROM conta c LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
+        WHERE c.casa_id=? AND {periodo}
+        ORDER BY c.vencimento,c.id
+    ''', (corte, corte, casa, *datas)).fetchall()
+
+
+def fila(db, casa, corte):
+    contas = contas_no_corte(db, casa, corte, '9999-12-31')
+    return [c for c in contas if c['situacao'] == 'a_conciliar' and falta_liquidar(c) > 0]
+
+
+def buscar_lancamento(db, casa, identificador):
+    if not re.fullmatch(r'[0-9]{1,19}', str(identificador or '')) or int(identificador) > 2**63 - 1:
+        return None
+    return db.execute('SELECT * FROM conta WHERE id=? AND casa_id=?', (int(identificador), casa)).fetchone()
+
+
+def historico_conciliacao(db, conta):
+    return db.execute('''SELECT * FROM conciliacao_conta WHERE conta_id=? ORDER BY data DESC,id DESC''',
+                      (conta,)).fetchall()
+
+
+def movimentos(db, conta):
+    return db.execute('''SELECT p.*,e.data estornado_em,e.motivo motivo_estorno
+                         FROM pagamento p LEFT JOIN estorno_pagamento e ON e.pagamento_id=p.id
+                         WHERE p.conta_id=? ORDER BY p.data,p.id''', (conta,)).fetchall()
+
+
+def registrar_baixa(db, conta, data, valor, operacao):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,64}', operacao or ''):
+        raise ValueError('Atualize o lançamento antes de registrar a baixa.')
+    db.execute('''INSERT INTO pagamento(conta_id,data,valor,operacao) VALUES(?,?,?,?)
+                  ON CONFLICT(conta_id,operacao) DO NOTHING''', (conta, data, valor, operacao))
+    existente = db.execute('SELECT data,valor FROM pagamento WHERE conta_id=? AND operacao=?', (conta, operacao)).fetchone()
+    if existente['data'] != data or existente['valor'] != valor:
+        raise ValueError('Esta operação já foi enviada. Confira o histórico e atualize a página.')
+
+
+def motivo_revisao(motivo):
+    motivo = ' '.join(motivo.split())
+    if not 1 <= len(motivo) <= 300:
+        raise ValueError('Informe um motivo com até 300 caracteres.')
+    return motivo
+
+
+def estornar(db, conta, pagamento, data, motivo):
+    motivo = motivo_revisao(motivo)
+    if not db.execute('SELECT 1 FROM pagamento WHERE id=? AND conta_id=?', (pagamento, conta)).fetchone():
+        raise ValueError('Movimentação não encontrada neste lançamento.')
+    db.execute('''INSERT INTO estorno_pagamento(pagamento_id,data,motivo) VALUES(?,?,?)
+                  ON CONFLICT(pagamento_id) DO NOTHING''', (pagamento, data, motivo))
+
+
+def registrar_conciliacao(db, conta, data, situacao, motivo):
+    if situacao not in SITUACOES:
+        raise ValueError('Selecione uma situação válida.')
+    motivo = motivo_revisao(motivo)
+    db.execute('BEGIN IMMEDIATE')
+    anterior = db.execute('''SELECT situacao FROM conciliacao_conta WHERE conta_id=?
+                             ORDER BY data DESC,id DESC LIMIT 1''', (conta,)).fetchone()
+    if anterior and anterior['situacao'] == situacao:
+        return
+    db.execute('INSERT INTO conciliacao_conta(conta_id,data,situacao,motivo) VALUES(?,?,?,?)',
+               (conta, data, situacao, motivo))

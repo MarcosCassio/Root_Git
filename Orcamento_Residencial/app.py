@@ -1,6 +1,6 @@
 import argparse
 from calendar import monthrange
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from getpass import getpass
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,16 +11,13 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from dados import PASTA, acesso_configurado, chave, conectar, criar_sessao, preparar, primeiro_acesso
-from financeiro import centavos, data_valida, mes_valido, resumo
+from conciliacao import buscar_lancamento, estornar, fila, historico_conciliacao, movimentos, registrar_baixa, registrar_conciliacao
+from financeiro import centavos, data_valida, hoje, mes_valido, resumo
 from historico import grade_mensal
 from padroes import buscar, listar, reajustes, vincular_ou_gerar
 from telas import configurar_senha, detalhe, login, painel
-from telas_planejamento import detalhe_padrao, lista_padroes, pagina_tipos, visao_ampla
+from telas_planejamento import detalhe_padrao, lista_padroes, pagina_conciliacao, pagina_tipos, visao_ampla
 from tipos_conta import buscar_tipo, cadastrar_tipo, listar_tipos
-
-
-def hoje():
-    return datetime.now(timezone(timedelta(hours=-3))).date().isoformat()
 
 
 def texto_curto(texto):
@@ -100,11 +97,10 @@ class Aplicacao(BaseHTTPRequestHandler):
                 if self.configuracao_local() and not acesso_configurado(db):
                     return self.responder(configurar_senha(self.server.token_configuracao))
                 return self.responder(login())
-            if url.path.startswith('/conta/') and url.path[7:].isdigit():
-                conta = db.execute('SELECT * FROM conta WHERE casa_id=? AND id=?', (casa, int(url.path[7:]))).fetchone()
+            if url.path.startswith('/conta/'):
+                conta = buscar_lancamento(db, casa, url.path[7:])
                 if conta:
-                    pagamentos = db.execute('SELECT * FROM pagamento WHERE conta_id=? ORDER BY data,id', (conta['id'],)).fetchall()
-                    return self.responder(detalhe(conta, pagamentos, self.csrf(), hoje(), listar_tipos(db, casa)))
+                    return self.responder(self.pagina_conta(db, casa, conta))
             filtros = parse_qs(url.query)
             mes = filtros.get('mes', [hoje()[:7]])[0]
             try:
@@ -117,6 +113,10 @@ class Aplicacao(BaseHTTPRequestHandler):
                 return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), listar_tipos(db, casa)))
             if url.path == '/tipos':
                 return self.responder(pagina_tipos(mes, listar_tipos(db, casa), self.csrf()))
+            if url.path == '/conciliacao':
+                ano = filtros.get('ano', [''])[0]
+                contas = fila(db, casa, hoje())
+                return self.responder(pagina_conciliacao(mes, contas, ano))
             if url.path.startswith('/padrao/') and url.path[8:].isascii() and url.path[8:].isdigit():
                 p = buscar(db, casa, int(url.path[8:]))
                 if p:
@@ -127,7 +127,7 @@ class Aplicacao(BaseHTTPRequestHandler):
                 if tamanho not in ('3', '6', '12') or modo not in ('lancamentos', 'caixa'):
                     return self.responder('Selecione uma janela ou uma visão válida.', 400)
                 try:
-                    meses, grupos, revisar = grade_mensal(db, casa, mes, int(tamanho), modo)
+                    meses, grupos, revisar = grade_mensal(db, casa, mes, int(tamanho), modo, hoje())
                     return self.responder(visao_ampla(meses, grupos, int(tamanho), modo, revisar))
                 except ValueError:
                     return self.responder('A janela ultrapassa os limites do calendário.', 400)
@@ -144,13 +144,19 @@ class Aplicacao(BaseHTTPRequestHandler):
         return detalhe_padrao(mes, padrao, reajustes(db, padrao['id']), lancamentos, vinculo, self.csrf(), erro)
 
     def pagina(self, db, casa, mes, erro='', pessoa=''):
-        dados = resumo(db, casa, mes)
+        referencia = hoje()
+        dados = resumo(db, casa, mes, referencia)
         fechado = db.execute('SELECT 1 FROM mes_encerrado WHERE casa_id=? AND mes=?', (casa, mes)).fetchone()
-        anual = [(m, resumo(db, casa, m)) for m in (f'{mes[:4]}-{n:02d}' for n in range(1, 13))]
+        anual = [(m, dados if m == mes else resumo(db, casa, m, referencia)) for m in (f'{mes[:4]}-{n:02d}' for n in range(1, 13))]
         pessoas = sorted({c['pessoa'] for c in dados['contas']}, key=str.casefold)
         if pessoa in pessoas:
             dados['contas'] = [c for c in dados['contas'] if c['pessoa'] == pessoa]
-        return painel(mes, dados, anual, self.csrf(), hoje(), bool(fechado), listar_tipos(db, casa), erro, pessoas, pessoa)
+        return painel(mes, dados, anual, self.csrf(), referencia, bool(fechado), listar_tipos(db, casa), erro, pessoas, pessoa)
+
+    def pagina_conta(self, db, casa, conta, erro='', form=None):
+        historico = historico_conciliacao(db, conta['id'])
+        return detalhe(conta, movimentos(db, conta['id']), self.csrf(), hoje(), listar_tipos(db, casa),
+                       historico, secrets.token_urlsafe(24), erro, form)
 
     def do_POST(self):
         try:
@@ -209,6 +215,10 @@ class Aplicacao(BaseHTTPRequestHandler):
                     p = buscar(db, casa, int(form['padrao']))
                     if p:
                         return self.responder(self.pagina_padrao(db, casa, mes, p, mensagem), 400)
+                if rota in ('/pagamento', '/pagamento/estornar', '/conta/conciliar', '/confirmado', '/conta/classificar'):
+                    c = buscar_lancamento(db, casa, form.get('conta'))
+                    if c:
+                        return self.responder(self.pagina_conta(db, casa, c, mensagem, form if rota == '/pagamento' else None), 400)
                 return self.responder(self.pagina(db, casa, mes, mensagem), 400)
             return self.redirecionar(destino)
 
@@ -294,18 +304,26 @@ class Aplicacao(BaseHTTPRequestHandler):
             db.execute('''UPDATE conta SET categoria=?,tipo_conta_id=?,programada=?,variavel=?,pontual=?
                            WHERE id=? AND casa_id=?''', (classe['nome'], classe['id'], programada, variavel, pontual, id_conta, casa))
             return f'/conta/{id_conta}'
-        if rota in ('/pagamento', '/confirmado'):
-            id_conta = int(f['conta'])
-            if not db.execute('SELECT 1 FROM conta WHERE id=? AND casa_id=?', (id_conta, casa)).fetchone():
+        if rota in ('/pagamento', '/confirmado', '/pagamento/estornar', '/conta/conciliar'):
+            lancamento = buscar_lancamento(db, casa, f.get('conta'))
+            if not lancamento:
                 raise ValueError('Conta não encontrada.')
-            valor = centavos(f['valor'])
+            id_conta = lancamento['id']
             if rota == '/confirmado':
+                valor = centavos(f['valor'])
                 db.execute('UPDATE conta SET confirmado=? WHERE id=? AND casa_id=?', (valor, id_conta, casa))
-            else:
+            elif rota == '/pagamento':
+                valor = centavos(f['valor'])
                 data = data_valida(f['data'])
                 if valor <= 0 or data > hoje():
                     raise ValueError('Registre um valor positivo com data de hoje ou anterior.')
-                db.execute('INSERT INTO pagamento(conta_id,data,valor) VALUES(?,?,?)', (id_conta, data, valor))
+                registrar_baixa(db, id_conta, data, valor, f.get('operacao'))
+            elif rota == '/pagamento/estornar':
+                estornar(db, id_conta, int(f['pagamento']), hoje(), f['motivo'])
+            else:
+                if lancamento['tipo'] != 'despesa':
+                    raise ValueError('A fila de conciliação destina-se a despesas.')
+                registrar_conciliacao(db, id_conta, hoje(), f['situacao'], f['motivo'])
             return f'/conta/{id_conta}'
         if rota == '/estimativa':
             nome = buscar_tipo(db, casa, f.get('tipo_conta'), 'despesa')['nome']

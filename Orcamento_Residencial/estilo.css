@@ -34,6 +34,9 @@ details{margin-top:1rem;border-top:1px solid var(--linha);padding-top:.8rem}summ
 .vazio{padding:.85rem 0}.erro{color:#8e201e!important;background:#fff0ee;border:1px solid #edcbc5;border-radius:.6rem;padding:.8rem}
 .aviso{background:#f0f7f4;border:1px solid var(--linha);border-radius:.65rem;padding:.85rem;margin:.65rem 0}
 .aviso ul{margin:.4rem 0;padding-left:1.35rem}
+.recortes{padding-left:2rem}
+.link-acao{display:inline-flex;align-items:center;min-height:2.5rem;padding:.45rem .7rem;border:1px solid var(--linha);border-radius:.55rem;background:white;font-weight:700}
+.estorno{display:grid;gap:.5rem;white-space:normal;min-width:12rem;max-width:22rem}
 .tabela form{margin-top:.35rem}
 .historico main{width:min(1520px,calc(100% - 2rem))}
 .tabela-ampla th:first-child{position:sticky;left:0;z-index:1;min-width:11rem;max-width:15rem;background:var(--papel);border-right:1px solid var(--linha);white-space:normal;overflow-wrap:anywhere}

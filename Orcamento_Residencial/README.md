@@ -7,10 +7,10 @@ Aplicação web para planejar receitas e despesas da casa, registrar recebimento
 No terminal do VS Code, abra a pasta `Orcamento_Residencial` e execute com Python 3.10 ou superior:
 
 ```powershell
-python app.py
+python app.py --porta 8001
 ```
 
-Abra `http://127.0.0.1:8000` no navegador. Na primeira execução, crie e confirme a senha familiar na página. Os dados ficam em `dados/orcamento.sqlite3`, que está excluído do Git. Guarde cópias de segurança do banco com o app parado.
+Abra `http://127.0.0.1:8001` no navegador. Na primeira execução, crie e confirme a senha familiar na página. Os dados ficam em `dados/orcamento.sqlite3`, que está excluído do Git. Guarde cópias de segurança do banco com o app parado.
 
 As datas e os períodos usam `DD/MM/AAAA` e `MM/AAAA`, respectivamente. Também é possível digitá-los sem as barras. Os campos de descrição, categoria, pessoa e meio de pagamento indicam português do Brasil para a revisão ortográfica. A revisão depende do dicionário ativado no navegador.
 
@@ -27,9 +27,9 @@ Os testes automatizados rodam com `python -m unittest -v` e usam um banco tempor
 ## Como a projeção funciona
 
 - A previsão original fica registrada. O valor confirmado é usado para calcular a pendência, descontando os movimentos já registrados.
-- O resultado em caixa usa as datas dos recebimentos e pagamentos. A lista de compromissos usa o mês de vencimento. O resultado exibido é o fluxo do mês, sem saldo bancário inicial.
-- A reserva variável considera até três meses anteriores marcados como completos. Gastos pontuais ficam fora da média. Se uma categoria teve gasto em parte dos meses completos, os demais entram com zero. Ajustes manuais valem para o mês escolhido.
-- A reserva adicional cobre apenas a parcela da estimativa que ainda não está representada por despesas variáveis da categoria. O resultado projetado usa o fluxo do mês, os compromissos pendentes com vencimento no mês e essa reserva.
+- O fluxo em caixa usa as datas dos recebimentos e pagamentos. A lista de compromissos usa o mês de vencimento e considera as baixas até o fim do mês consultado ou até hoje, o que vier primeiro. Nenhum desses indicadores inclui saldo bancário inicial.
+- A reserva variável considera até três meses anteriores marcados como completos. Usa o valor confirmado de cada fatura quando disponível e, nos demais casos, o que já foi pago. Gastos pontuais ficam fora da média. Se uma categoria teve gasto em parte dos meses completos, os demais entram com zero. Ajustes manuais valem para o mês escolhido.
+- A reserva adicional cobre apenas a parcela da estimativa que ainda não está representada por despesas variáveis da categoria. A projeção do mês corrente também inclui despesas pendentes de meses anteriores. É uma previsão por mês, com os atrasos acumulados atribuídos uma vez ao mês corrente. Faturas a conciliar ficam fora desse total enquanto são verificadas.
 - Para compromissos recorrentes, a quantidade de meses gera um lançamento por mês. Um vencimento no dia 31 passa para o último dia nos meses mais curtos.
 
 ## Padrões mensais com reajustes
@@ -45,6 +45,12 @@ Em **Visão ampla**, escolha uma janela móvel de 3, 6 ou 12 meses para comparar
 O catálogo tem tipos de receita e despesa separados. Use **Tipos de conta** para cadastrar opções e selecione uma delas ao criar um lançamento, padrão mensal ou estimativa de despesa. Um padrão como “Salário líquido TJMA” pode usar o mesmo tipo “Salário líquido” que outro padrão de outra pessoa, com valores e vigências independentes.
 
 Para despesas, a programação e o comportamento do valor determinam o grupo exibido: **Fixa** ou **Variável** para gastos programados e **Não programada** para os demais. Gastos não programados entram no resultado do mês e ficam fora da média usada nas projeções. As categorias antigas são aproveitadas no catálogo. Quando a programação não consta no histórico, o grupo é **A revisar**. Para completar essa informação, abra o lançamento e use **Classificação do lançamento**.
+
+## Conciliação e correção de baixas
+
+Em **A conciliar**, confira as faturas importadas que não têm baixa integral registrada. Ao encontrar um comprovante, registre a data e o valor do pagamento. Se confirmar que ainda há um valor a pagar, salve **Em aberto confirmado**. Se verificar que já não existe pendência, selecione **Sem pendência** e informe o motivo. A decisão fica no histórico. O caixa só muda quando uma baixa é registrada ou estornada.
+
+Em um lançamento, use **Estornar baixa** para corrigir um pagamento ou recebimento lançado por engano. O movimento original e o motivo ficam no histórico. O total é recalculado na data original, inclusive quando a correção altera um mês anterior. Reenviar o mesmo formulário de baixa não cria um segundo movimento.
 
 ## Importar o modelo Excel de 2023
 

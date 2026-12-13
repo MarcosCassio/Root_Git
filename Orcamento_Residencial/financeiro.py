@@ -1,9 +1,11 @@
 from collections import defaultdict
-from datetime import date
+from calendar import monthrange
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import re
 
 from padroes import agrupar_previsoes
+from conciliacao import contas_no_corte, falta_liquidar, valor_considerado
 
 
 def dinheiro(valor):
@@ -53,47 +55,73 @@ def data_valida(texto):
     raise ValueError('Informe uma data válida no formato DD/MM/AAAA.')
 
 
-def lancamentos_mes(db, casa, mes):
-    contas = db.execute('''
-        SELECT c.*, l.padrao_id, COALESCE(SUM(p.valor),0) pago
-        FROM conta c LEFT JOIN pagamento p ON p.conta_id=c.id
-        LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
-        WHERE c.casa_id=? AND c.vencimento BETWEEN ? AND ?
-        GROUP BY c.id ORDER BY c.vencimento,c.id
-    ''', (casa, mes + '-01', mes + '-31')).fetchall()
+def hoje():
+    return datetime.now(timezone(timedelta(hours=-3))).date().isoformat()
+
+
+def fim_do_mes(mes):
+    ano, numero = map(int, mes.split('-'))
+    return f'{mes}-{monthrange(ano, numero)[1]:02d}'
+
+
+def lancamentos_mes(db, casa, mes, referencia=None):
+    fim = fim_do_mes(mes)
+    contas = contas_no_corte(db, casa, min(fim, referencia or hoje()), fim, mes + '-01')
     previsoes, revisar = agrupar_previsoes(db, casa, mes, contas)
     return sorted([*contas, *previsoes], key=lambda c: (c['vencimento'], c['id'] or 0)), revisar
 
 
-def resumo(db, casa, mes):
-    contas, revisar = lancamentos_mes(db, casa, mes)
+def participa_da_media(conta):
+    return conta['tipo'] == 'despesa' and conta['programada'] != 0 and conta['variavel'] and not conta['pontual']
+
+
+def resumo(db, casa, mes, referencia=None):
+    referencia = referencia or hoje()
+    corte = min(fim_do_mes(mes), referencia)
+    contas, revisar = lancamentos_mes(db, casa, mes, referencia)
     fluxo = db.execute('''
-        SELECT c.tipo, SUM(p.valor) valor FROM pagamento p JOIN conta c ON c.id=p.conta_id
-        WHERE c.casa_id=? AND substr(p.data,1,7)=? GROUP BY c.tipo
-    ''', (casa, mes)).fetchall()
+        SELECT c.tipo, SUM(p.valor) valor FROM pagamento_ativo p JOIN conta c ON c.id=p.conta_id
+        WHERE c.casa_id=? AND p.data BETWEEN ? AND ? GROUP BY c.tipo
+    ''', (casa, mes + '-01', corte)).fetchall()
     realizado = {f['tipo']: f['valor'] for f in fluxo}
     previsto = defaultdict(int)
+    confirmado = defaultdict(int)
     pendente = defaultdict(int)
+    incerto = 0
     variavel_comprometido = defaultdict(int)
     for c in contas:
         previsto[c['tipo']] += c['previsto']
-        valor = c['confirmado'] if c['confirmado'] is not None else c['previsto']
-        pendente[c['tipo']] += max(0, valor - c['pago'])
-        if c['tipo'] == 'despesa' and c['programada'] != 0 and c['variavel'] and not c['pontual']:
-            variavel_comprometido[c['categoria']] += max(valor, c['pago'])
+        confirmado[c['tipo']] += c['confirmado'] or 0
+        falta = falta_liquidar(c)
+        if c['situacao'] == 'a_conciliar':
+            incerto += falta
+        elif c['situacao'] != 'sem_pendencia':
+            pendente[c['tipo']] += falta
+        if participa_da_media(c):
+            incluido = valor_considerado(c) if c['situacao'] in ('normal', 'em_aberto') else 0
+            variavel_comprometido[c['categoria']] += max(incluido, c['pago'])
+
+    # A projeção do mês corrente absorve as contas antigas uma vez. Meses futuros
+    # estimam o próprio fluxo, sem repetir o mesmo atraso em todas as colunas.
+    atrasos = 0
+    if mes == referencia[:7]:
+        anteriores = contas_no_corte(db, casa, corte, (date.fromisoformat(mes + '-01') - timedelta(days=1)).isoformat())
+        for c in anteriores:
+            if c['tipo'] == 'despesa' and c['situacao'] in ('normal', 'em_aberto'):
+                atrasos += falta_liquidar(c)
+            elif c['situacao'] == 'a_conciliar':
+                incerto += falta_liquidar(c)
 
     meses = [r['mes'] for r in db.execute('''
         SELECT mes FROM mes_encerrado WHERE casa_id=? AND mes<? ORDER BY mes DESC LIMIT 3
     ''', (casa, mes))]
     historico = defaultdict(lambda: defaultdict(int))
-    for r in db.execute('''
-        SELECT substr(c.vencimento,1,7) mes,c.categoria,SUM(p.valor) valor
-        FROM conta c JOIN pagamento p ON p.conta_id=c.id
-        WHERE c.casa_id=? AND c.tipo='despesa' AND c.programada IS NOT 0 AND c.variavel=1 AND c.pontual=0
-        GROUP BY mes,c.categoria
-    ''', (casa,)):
-        if r['mes'] in meses:
-            historico[r['categoria']][r['mes']] = r['valor']
+    for anterior in meses:
+        for r in contas_no_corte(db, casa, corte, fim_do_mes(anterior), anterior + '-01'):
+            if participa_da_media(r):
+                observado = r['confirmado'] if r['situacao'] != 'sem_pendencia' else None
+                if observado is not None or r['pago']:
+                    historico[r['categoria']][anterior] += observado if observado is not None else r['pago']
     ajustes = dict(db.execute('SELECT categoria,valor FROM estimativa WHERE casa_id=? AND mes=?', (casa, mes)))
     projecoes = []
     for categoria in sorted(historico.keys() | ajustes.keys() | variavel_comprometido.keys()):
@@ -104,6 +132,7 @@ def resumo(db, casa, mes):
         projecoes.append((categoria, estimado, comprometido, max(0, (estimado or 0) - comprometido), media, categoria in ajustes))
     reserva = sum(p[3] for p in projecoes)
     caixa = realizado.get('receita', 0) - realizado.get('despesa', 0)
-    return dict(contas=contas, revisar_padroes=revisar, realizado=realizado, previsto=previsto, pendente=pendente,
+    return dict(contas=contas, revisar_padroes=revisar, realizado=realizado, previsto=previsto, confirmado=confirmado,
+                pendente=pendente, atrasos=atrasos, incerto=incerto, corte=corte,
                 projecoes=projecoes, meses=meses, reserva=reserva, caixa=caixa,
-                projetado=caixa + pendente['receita'] - pendente['despesa'] - reserva)
+                projetado=caixa + pendente['receita'] - pendente['despesa'] - atrasos - reserva)

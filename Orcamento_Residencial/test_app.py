@@ -1,6 +1,7 @@
 from http.client import HTTPConnection
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -9,6 +10,7 @@ from urllib.parse import urlencode
 
 from app import servidor
 from dados import SCHEMA, conectar, preparar
+from conciliacao import fila, registrar_conciliacao
 from financeiro import data_valida, mes_valido, resumo
 from importar_planilha import salvar
 
@@ -58,6 +60,8 @@ class OrcamentoTest(unittest.TestCase):
         self.assertEqual(solicitar('/encerrar', dict(mes='2020-03'))[0].status, 403)
 
         def postar(rota, mes='2020-04', **campos):
+            if rota == '/pagamento':
+                campos.setdefault('operacao', secrets.token_urlsafe(24))
             resposta, html = solicitar(rota, dict(csrf=csrf, mes=mes, **campos))
             self.assertEqual(resposta.status, 303, html)
             return resposta.getheader('Location')
@@ -130,8 +134,72 @@ class OrcamentoTest(unittest.TestCase):
             gravado = db.execute('SELECT vencimento,tipo_conta_id FROM conta WHERE id=?', (int(gerado.split('/')[-1]),)).fetchone()
             self.assertEqual(gravado['vencimento'], '2020-06-30')
             self.assertEqual(gravado['tipo_conta_id'], salario)
+        postar('/conta/conciliar', conta=conta, situacao='a_conciliar', motivo='Conferir recibo')
+        self.assertIn('Mercado de abril', solicitar('/conciliacao?mes=2020-04&ano=2020')[1])
+        self.assertIn('Conferir recibo', solicitar(f'/conta/{conta}')[1])
+        with conectar(self.banco) as db:
+            baixa = db.execute('SELECT id FROM pagamento WHERE conta_id=?', (conta,)).fetchone()[0]
+        postar('/pagamento/estornar', conta=conta, pagamento=baixa, motivo='Baixa incorreta')
+        self.assertIn('Baixa incorreta', solicitar(f'/conta/{conta}')[1])
         postar('/sair')
         self.assertNotIn('Visão anual', solicitar('/')[1])
+
+    def test_atrasos_cruzam_o_ano_e_pagamento_nao_reescreve_mes_anterior(self):
+        with conectar(self.banco) as db:
+            c = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,previsto,confirmado,variavel,pontual)
+                              VALUES(1,'despesa','Conta de dezembro','Energia','Casa','Pix','2025-12-24',30000,30000,0,0)''').lastrowid
+            jan = resumo(db, 1, '2026-01', '2026-01-15')
+            self.assertEqual((jan['atrasos'], jan['projetado']), (30000, -30000))
+            self.assertEqual(resumo(db, 1, '2026-02', '2026-01-15')['atrasos'], 0)
+            db.execute("INSERT INTO pagamento(conta_id,data,valor) VALUES(?,'2026-01-12',30000)", (c,))
+            dez = resumo(db, 1, '2025-12', '2026-01-15')
+            jan = resumo(db, 1, '2026-01', '2026-01-15')
+            self.assertEqual((dez['contas'][0]['pago'], dez['projetado']), (0, -30000))
+            self.assertEqual((jan['atrasos'], jan['caixa'], jan['projetado']), (0, -30000, -30000))
+
+    def test_conciliacao_importada_preserva_origem_e_evolucao(self):
+        antigo = self.banco.with_name('dados-anteriores.sqlite3')
+        with conectar(antigo) as db:
+            db.executescript(SCHEMA)
+            db.execute("INSERT INTO casa VALUES(1,'Casa de teste')")
+            db.execute('''INSERT INTO conta VALUES(1,1,'despesa','Conta anterior','Energia','Casa','Pix',
+                                                  '2025-12-01',0,10000,1,0)''')
+            db.execute("INSERT INTO importacao VALUES(1,'modelo.xlsx','a1',1)")
+            db.execute("INSERT INTO pagamento VALUES(1,1,'2025-12-01',2000)")
+            db.execute("INSERT INTO mes_encerrado VALUES(1,'2025-12')")
+        preparar(antigo)
+        preparar(antigo)
+        with conectar(antigo) as db:
+            self.assertEqual([c['id'] for c in fila(db, 1, '2026-01-01')], [1])
+            jan = resumo(db, 1, '2026-01', '2026-01-01')
+            self.assertEqual((jan['incerto'], jan['atrasos'], jan['caixa']), (8000, 0, 0))
+            self.assertEqual(jan['projecoes'][0][1], 10000)
+        with conectar(antigo) as db:
+            registrar_conciliacao(db, 1, '2026-01-05', 'em_aberto', 'Saldo confirmado')
+        with conectar(antigo) as db:
+            self.assertFalse(fila(db, 1, '2026-01-15'))
+            self.assertEqual(resumo(db, 1, '2026-01', '2026-01-15')['atrasos'], 8000)
+            self.assertEqual(resumo(db, 1, '2025-12', '2026-01-15')['incerto'], 8000)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM conciliacao_conta').fetchone()[0], 2)
+
+    def test_baixa_repetida_e_estorno_sem_apagar_movimento(self):
+        from app import Aplicacao
+        with conectar(self.banco) as db:
+            c = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,previsto,variavel,pontual)
+                              VALUES(1,'despesa','Conta','Energia','Casa','Pix','2020-01-24',30000,0,0)''').lastrowid
+            f = dict(conta=str(c), data='24/01/2020', valor='100', operacao='a'*32)
+            Aplicacao.gravar(None, db, 1, '2020-01', '/pagamento', f)
+            Aplicacao.gravar(None, db, 1, '2020-01', '/pagamento', f)
+            with self.assertRaisesRegex(ValueError, 'já foi enviada'):
+                Aplicacao.gravar(None, db, 1, '2020-01', '/pagamento', dict(f, valor='200'))
+            Aplicacao.gravar(None, db, 1, '2020-01', '/pagamento', dict(f, operacao='b'*32))
+            self.assertEqual(resumo(db, 1, '2020-01')['caixa'], -20000)
+            baixa = db.execute('SELECT MIN(id) FROM pagamento').fetchone()[0]
+            for _ in range(2):
+                Aplicacao.gravar(None, db, 1, '2020-01', '/pagamento/estornar', dict(conta=c, pagamento=baixa, motivo='Registro duplicado'))
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM pagamento').fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM estorno_pagamento').fetchone()[0], 1)
+            self.assertEqual(resumo(db, 1, '2020-01')['caixa'], -10000)
 
     def test_importacao_separa_previsao_e_pagamento(self):
         linhas = [

@@ -54,7 +54,7 @@ def agrupar_previsoes(db, casa, mes, contas):
         else:
             previsoes.append(dict(p, id=None, padrao_id=p['id'], pago=0, previsto=p['valor'], confirmado=None,
                                   programada=1 if p['tipo'] == 'despesa' else None, pontual=0,
-                                  vencimento=vencimento_do_mes(mes, p['dia'])))
+                                  situacao='normal', vencimento=vencimento_do_mes(mes, p['dia'])))
     return previsoes, revisar
 
 

@@ -11,13 +11,13 @@ def deslocar_mes(mes, deslocamento):
 
 def movimentos_mes(db, casa, mes):
     return db.execute('''SELECT c.*, l.padrao_id, p.data AS data_movimento, p.valor AS valor_movimento
-                          FROM pagamento p JOIN conta c ON c.id=p.conta_id
+                          FROM pagamento_ativo p JOIN conta c ON c.id=p.conta_id
                           LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
                          WHERE c.casa_id=? AND p.data BETWEEN ? AND ? ORDER BY p.data,p.id''',
                       (casa, mes + '-01', mes + '-31')).fetchall()
 
 
-def grade_mensal(db, casa, fim, tamanho, modo):
+def grade_mensal(db, casa, fim, tamanho, modo, referencia=None):
     meses = [deslocar_mes(fim, n) for n in range(1 - tamanho, 1)]
     grupos = {}
     revisar = 0
@@ -25,7 +25,7 @@ def grade_mensal(db, casa, fim, tamanho, modo):
         if modo == 'caixa':
             registros = movimentos_mes(db, casa, mes)
         else:
-            registros, conflitos = lancamentos_mes(db, casa, mes)
+            registros, conflitos = lancamentos_mes(db, casa, mes, referencia)
             revisar += len(conflitos)
         for r in registros:
             nome = r['descricao']
