@@ -59,6 +59,17 @@ CREATE TABLE IF NOT EXISTS conciliacao_conta (
 CREATE TABLE IF NOT EXISTS estorno_pagamento (
     pagamento_id INTEGER PRIMARY KEY REFERENCES pagamento(id), data TEXT NOT NULL, motivo TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS saldo_inicial (
+    conta_financeira_id INTEGER PRIMARY KEY REFERENCES conta_financeira(id), data TEXT NOT NULL, valor INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS transferencia (
+    id INTEGER PRIMARY KEY, casa_id INTEGER NOT NULL REFERENCES casa(id),
+    origem_id INTEGER NOT NULL REFERENCES conta_financeira(id), destino_id INTEGER NOT NULL REFERENCES conta_financeira(id),
+    data TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>0), descricao TEXT NOT NULL, operacao TEXT NOT NULL,
+    estornada_em TEXT, motivo_estorno TEXT, CHECK(origem_id<>destino_id),
+    CHECK((estornada_em IS NULL AND motivo_estorno IS NULL) OR (estornada_em IS NOT NULL AND motivo_estorno IS NOT NULL)),
+    UNIQUE(casa_id,operacao)
+);
 CREATE VIEW IF NOT EXISTS pagamento_ativo AS
     SELECT p.* FROM pagamento p WHERE NOT EXISTS (
         SELECT 1 FROM estorno_pagamento e WHERE e.pagamento_id=p.id
@@ -152,6 +163,35 @@ def migrar_contas_financeiras(db):
     db.execute('PRAGMA user_version=3')
 
 
+def migrar_saldos(db):
+    if db.execute('PRAGMA user_version').fetchone()[0] >= 4:
+        return
+    db.execute('ALTER TABLE pagamento ADD COLUMN conta_financeira_id INTEGER REFERENCES conta_financeira(id)')
+    db.execute('CREATE INDEX pagamento_financeira_data ON pagamento(conta_financeira_id,data)')
+    db.execute('CREATE INDEX transferencia_origem_data ON transferencia(origem_id,data)')
+    db.execute('CREATE INDEX transferencia_destino_data ON transferencia(destino_id,data)')
+    for evento, sufixo in (('INSERT', 'novo'), ('UPDATE OF conta_id,conta_financeira_id', 'alterado')):
+        db.execute(f'''CREATE TRIGGER pagamento_financeira_{sufixo} BEFORE {evento} ON pagamento
+                      WHEN NEW.conta_financeira_id IS NOT NULL AND NOT EXISTS (
+                          SELECT 1 FROM conta_financeira f JOIN conta c ON c.casa_id=f.casa_id
+                          WHERE f.id=NEW.conta_financeira_id AND c.id=NEW.conta_id
+                      ) BEGIN SELECT RAISE(ABORT,'Conta financeira de outro orçamento'); END''')
+    for evento, sufixo in (('INSERT', 'nova'), ('UPDATE OF casa_id,origem_id,destino_id', 'alterada')):
+        db.execute(f'''CREATE TRIGGER transferencia_{sufixo} BEFORE {evento} ON transferencia
+                      WHEN (SELECT COUNT(*) FROM conta_financeira
+                            WHERE casa_id=NEW.casa_id AND id IN (NEW.origem_id,NEW.destino_id))<>2
+                      BEGIN SELECT RAISE(ABORT,'Contas de transferência incompatíveis'); END''')
+    db.execute('''CREATE VIEW movimento_financeiro AS
+                  SELECT p.conta_financeira_id, p.data, CASE c.tipo WHEN 'receita' THEN p.valor ELSE -p.valor END valor,
+                         c.descricao,c.id lancamento_id,NULL transferencia_id
+                  FROM pagamento_ativo p JOIN conta c ON c.id=p.conta_id WHERE p.conta_financeira_id IS NOT NULL
+                  UNION ALL
+                  SELECT t.origem_id,t.data,-t.valor,t.descricao,NULL,t.id FROM transferencia t WHERE t.estornada_em IS NULL
+                  UNION ALL
+                  SELECT t.destino_id,t.data,t.valor,t.descricao,NULL,t.id FROM transferencia t WHERE t.estornada_em IS NULL''')
+    db.execute('PRAGMA user_version=4')
+
+
 def primeiro_acesso(db, senha):
     sal = secrets.token_bytes(16)
     segredo = derivar(senha, sal)
@@ -171,6 +211,7 @@ def preparar(arquivo, senha=None):
         migrar_tipos_conta(db)
         migrar_conciliacao(db)
         migrar_contas_financeiras(db)
+        migrar_saldos(db)
         if senha is None:
             return acesso_configurado(db)
         if len(senha) < 12:

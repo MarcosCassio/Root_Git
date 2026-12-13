@@ -12,9 +12,12 @@ from urllib.parse import urlencode
 from app import servidor
 from dados import SCHEMA, conectar, preparar
 from conciliacao import fila, registrar_conciliacao
+from contas_financeiras import cadastrar_conta_financeira
 from financeiro import data_valida, mes_valido, resumo
+from graficos import serie_do_ano
 from importar_planilha import salvar
 from padroes import vencimentos_da_serie
+from saldos import baixas_sem_conta, saldos_em
 
 
 class OrcamentoTest(unittest.TestCase):
@@ -90,11 +93,19 @@ class OrcamentoTest(unittest.TestCase):
         self.assertIn('Salário líquido', solicitar('/tipos?mes=2020-04')[1])
         postar('/tipo-conta', natureza='despesa', nome='Alimento')
         postar('/conta-financeira', nome='Conta de teste')
+        postar('/conta-financeira', nome='Outra conta')
         self.assertIn('Conta de teste', solicitar('/contas-financeiras?mes=2020-04')[1])
         with conectar(self.banco) as db:
             alimento = db.execute("SELECT id FROM tipo_conta WHERE nome='Alimento'").fetchone()[0]
             salario = db.execute("SELECT id FROM tipo_conta WHERE nome='Salário líquido'").fetchone()[0]
             financeira = db.execute("SELECT id FROM conta_financeira WHERE nome='Conta de teste'").fetchone()[0]
+            outra = db.execute("SELECT id FROM conta_financeira WHERE nome='Outra conta'").fetchone()[0]
+        posicao = postar('/saldo-inicial', conta_financeira=financeira, data='01/04/2020', valor='1000')
+        self.assertIn('R$ 1.000,00', solicitar(posicao)[1])
+        postar('/saldo-inicial', conta_financeira=outra, data='01/04/2020', valor='-50')
+        postar('/transferencia', origem=financeira, destino=outra, data='05/04/2020', valor='100', operacao=secrets.token_urlsafe(24))
+        self.assertIn('R$ 900,00', solicitar(posicao)[1])
+        self.assertIn('Gráficos anuais', solicitar('/graficos?ano=2020')[1])
         self.assertEqual(solicitar('/tipo-conta', dict(csrf=csrf, natureza='despesa', nome=' ALIMENTO '))[0].status, 400)
         resposta_incompativel, erro = solicitar('/conta', dict(csrf=csrf, conta='', mes='2020-04', natureza='receita', tipo_conta=alimento))
         self.assertEqual(resposta_incompativel.status, 400)
@@ -144,7 +155,8 @@ class OrcamentoTest(unittest.TestCase):
         self.assertIn('Conta de destino: Conta de teste', solicitar(existente)[1])
         self.assertIn('Padrões para vincular', solicitar('/?mes=2020-05')[1])
         self.assertEqual(postar('/padrao/usar', '2020-05', padrao=padrao, conta=existente.split('/')[-1]), existente)
-        postar('/pagamento', '2020-05', conta=existente.split('/')[-1], data='01/06/2020', valor='2150')
+        postar('/pagamento', '2020-05', conta=existente.split('/')[-1], data='01/06/2020', valor='2150', conta_financeira=financeira)
+        self.assertIn('R$ 3.050,00', solicitar(posicao)[1])
         caixa = solicitar('/historico?mes=06%2F2020&janela=3&modo=caixa')[1]
         self.assertIn('R$ 2.150,00', caixa)
         self.assertIn('01/06/2020', caixa)
@@ -231,6 +243,36 @@ class OrcamentoTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM pagamento').fetchone()[0], 2)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM estorno_pagamento').fetchone()[0], 1)
             self.assertEqual(resumo(db, 1, '2020-01')['caixa'], -10000)
+
+    def test_saldos_transferencias_e_conta_usada_na_baixa(self):
+        from app import Aplicacao
+        with conectar(self.banco) as db:
+            a = cadastrar_conta_financeira(db, 1, 'Conta A')
+            b = cadastrar_conta_financeira(db, 1, 'Conta B')
+            Aplicacao.gravar(None, db, 1, '2020-01', '/saldo-inicial', dict(conta_financeira=a, data='01/01/2020', valor='100'))
+            Aplicacao.gravar(None, db, 1, '2020-01', '/saldo-inicial', dict(conta_financeira=b, data='01/01/2020', valor='50'))
+            for i, tipo, data, quantia in ((1,'receita','2019-12-31',5000), (2,'receita','2020-01-01',3000), (3,'despesa','2020-01-15',2000)):
+                db.execute('''INSERT INTO conta(id,casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,previsto,variavel,pontual,conta_financeira_id)
+                              VALUES(?,1,?,'Teste','Categoria','Casa','Pix',?,?,0,0,?)''', (i, tipo, data, quantia, a))
+                db.execute('INSERT INTO pagamento(id,conta_id,data,valor,conta_financeira_id) VALUES(?,?,?,?,?)',
+                           (i, i, data, quantia, a if i < 3 else None))
+            self.assertEqual([m['id'] for m in baixas_sem_conta(db, 1, '2020-01-31')], [3])
+            Aplicacao.gravar(None, db, 1, '2020-01', '/pagamento/financeira', dict(conta=3,pagamento=3,conta_financeira=b))
+            self.assertFalse(baixas_sem_conta(db, 1, '2020-01-31'))
+            f = dict(origem=a,destino=b,data='10/01/2020',valor='40',descricao='Transferência de teste',operacao='t'*32)
+            for _ in range(2):
+                Aplicacao.gravar(None, db, 1, '2020-01', '/transferencia', f)
+            with self.assertRaisesRegex(ValueError,'diferentes'):
+                Aplicacao.gravar(None, db, 1, '2020-01', '/transferencia', dict(f,destino=a))
+            self.assertEqual([r['saldo'] for r in saldos_em(db, 1, '2019-12-31')], [None,None])
+            self.assertEqual([r['saldo'] for r in saldos_em(db, 1, '2020-01-31')], [9000,7000])
+            self.assertEqual(resumo(db, 1, '2020-01')['realizado'], {'despesa':2000, 'receita':3000})
+            serie = serie_do_ano(db, 1, '2020', '2020-01-31')
+            self.assertEqual((serie[0]['saldo'], serie[1]['saldo'], serie[1]['despesas'][2]), (16000,None,None))
+            t = db.execute('SELECT id FROM transferencia').fetchone()[0]
+            Aplicacao.gravar(None, db, 1, '2020-01', '/transferencia/estornar', dict(transferencia=t,motivo='Registro incorreto'))
+            self.assertEqual([r['saldo'] for r in saldos_em(db, 1, '2020-01-31')], [13000,3000])
+            self.assertEqual(resumo(db, 1, '2020-01')['caixa'], 1000)
 
     def test_importacao_separa_previsao_e_pagamento(self):
         linhas = [

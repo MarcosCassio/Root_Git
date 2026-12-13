@@ -48,19 +48,30 @@ def historico_conciliacao(db, conta):
 
 
 def movimentos(db, conta):
-    return db.execute('''SELECT p.*,e.data estornado_em,e.motivo motivo_estorno
+    return db.execute('''SELECT p.*,e.data estornado_em,e.motivo motivo_estorno,f.nome conta_financeira_nome
                          FROM pagamento p LEFT JOIN estorno_pagamento e ON e.pagamento_id=p.id
+                         LEFT JOIN conta_financeira f ON f.id=p.conta_financeira_id
                          WHERE p.conta_id=? ORDER BY p.data,p.id''', (conta,)).fetchall()
 
 
-def registrar_baixa(db, conta, data, valor, operacao):
+def registrar_baixa(db, conta, data, valor, operacao, financeira=None):
     if not re.fullmatch(r'[A-Za-z0-9_-]{32,64}', operacao or ''):
         raise ValueError('Atualize o lançamento antes de registrar a baixa.')
-    db.execute('''INSERT INTO pagamento(conta_id,data,valor,operacao) VALUES(?,?,?,?)
-                  ON CONFLICT(conta_id,operacao) DO NOTHING''', (conta, data, valor, operacao))
-    existente = db.execute('SELECT data,valor FROM pagamento WHERE conta_id=? AND operacao=?', (conta, operacao)).fetchone()
-    if existente['data'] != data or existente['valor'] != valor:
+    nova = db.execute('''INSERT INTO pagamento(conta_id,data,valor,operacao,conta_financeira_id) VALUES(?,?,?,?,?)
+                         ON CONFLICT(conta_id,operacao) DO NOTHING RETURNING id''', (conta, data, valor, operacao, financeira)).fetchone()
+    if nova:
+        return
+    existente = db.execute('SELECT data,valor,conta_financeira_id FROM pagamento WHERE conta_id=? AND operacao=?', (conta, operacao)).fetchone()
+    if tuple(existente) != (data, valor, financeira):
         raise ValueError('Esta operação já foi enviada. Confira o histórico e atualize a página.')
+
+
+def vincular_conta_da_baixa(db, lancamento, pagamento, financeira):
+    atualizado = db.execute('''UPDATE pagamento SET conta_financeira_id=? WHERE id=? AND conta_id=?
+                                AND NOT EXISTS (SELECT 1 FROM estorno_pagamento e WHERE e.pagamento_id=pagamento.id)''',
+                            (financeira, pagamento, lancamento))
+    if atualizado.rowcount == 0:
+        raise ValueError('Movimentação ausente ou estornada.')
 
 
 def motivo_revisao(motivo):

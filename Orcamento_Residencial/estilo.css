@@ -48,6 +48,15 @@ details{margin-top:1rem;border-top:1px solid var(--linha);padding-top:.8rem}summ
 .registro-historico + .registro-historico{border-top:1px solid var(--linha);margin-top:.45rem;padding-top:.45rem}
 .campos-despesa{display:contents}.campos-despesa[hidden]{display:none}
 .catalogo{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem;align-items:start}
+.grafico{display:block;width:100%;min-width:38rem;font:14px system-ui,sans-serif;fill:var(--suave)}
+.grade-grafico{stroke:var(--linha);stroke-width:1}
+.curva{fill:none;stroke-width:2.6}.ponto{stroke:none}
+.previsto{--cor-serie:#486473}.confirmado{--cor-serie:#97601a}.realizado{--cor-serie:#00634e}
+.curva{stroke:var(--cor-serie)}.ponto{fill:var(--cor-serie)}.curva.previsto{stroke-dasharray:8 5}.curva.confirmado{stroke-dasharray:2 4}
+.legenda-grafico{display:flex;flex-wrap:wrap;gap:.35rem 1.15rem;list-style:none;padding:0}.legenda-grafico li{display:flex;align-items:center;gap:.35rem}
+.amostra{display:inline-block;width:1rem;height:.25rem;background:var(--cor-serie);border-radius:.2rem}
+.amostra.previsto{background:repeating-linear-gradient(to right,var(--cor-serie) 0 5px,transparent 5px 8px)}
+.amostra.confirmado{background:repeating-linear-gradient(to right,var(--cor-serie) 0 2px,transparent 2px 5px)}
 .entrada main{min-height:100vh;display:grid;place-items:center}.login{width:min(100%,30rem);padding:1.65rem}.login h1{font-size:2.25rem;margin-top:1.7rem}.login form{display:grid;gap:.8rem}
 :focus-visible{outline:3px solid #2179a4;outline-offset:3px}
 @media(max-width:850px){.cards,.grade{grid-template-columns:repeat(2,minmax(0,1fr))}}

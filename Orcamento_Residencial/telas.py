@@ -90,10 +90,12 @@ def seletor_tipos(tipos, natureza=None, selecionado=None):
     return '<label>Tipo de conta<select name="tipo_conta" data-tipo-conta required><option value="">Selecione</option>' + ''.join(grupos) + '</select></label>'
 
 
-def seletor_conta_financeira(contas, mes, rotulo, selecionada=None):
-    opcoes = ''.join(f'<option value="{c["id"]}"{" selected" if c["id"] == selecionada else ""}>{escape(c["nome"])}</option>' for c in contas)
-    return (f'<div><label>{rotulo}<select name="conta_financeira"><option value="">Sem conta definida</option>'
-            f'{opcoes}</select></label><small><a href="/contas-financeiras?mes={mes}">Gerenciar contas financeiras</a></small></div>')
+def seletor_conta_financeira(contas, mes, rotulo, selecionada=None, *, nome='conta_financeira', obrigatoria=False, link=True):
+    opcoes = ''.join(f'<option value="{c["id"]}"{" selected" if str(c["id"]) == str(selecionada) else ""}>{escape(c["nome"])}</option>' for c in contas)
+    vazio = 'Selecione' if obrigatoria else 'Sem conta definida'
+    required = ' required' if obrigatoria else ''
+    gerenciar = f'<small><a href="/contas-financeiras?mes={mes}">Gerenciar contas financeiras</a></small>' if link else ''
+    return f'<div><label>{rotulo}<select name="{nome}"{required}><option value="">{vazio}</option>{opcoes}</select></label>{gerenciar}</div>'
 
 
 def campos_despesa(programada=1, variavel=0, pontual=0, padrao=False):
@@ -113,9 +115,10 @@ def valor(dados):
     return dinheiro(dados) if dados is not None else '—'
 
 
-def campo_valor(nome, rotulo, requerido=True, inicial=''):
+def campo_valor(nome, rotulo, requerido=True, inicial='', permitir_negativo=False):
     required = ' required' if requerido else ''
-    return f'<label>{rotulo}<input name="{nome}" value="{escape(inicial)}" inputmode="decimal" placeholder="0,00" maxlength="18"{required}></label>'
+    modo = 'text' if permitir_negativo else 'decimal'
+    return f'<label>{rotulo}<input name="{nome}" value="{escape(inicial)}" inputmode="{modo}" placeholder="0,00" maxlength="18"{required}></label>'
 
 
 def cartao(label, total, detalhe='', destaque=False):
@@ -229,6 +232,7 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, financeiras, erro='', pess
     {alerta}<div class="cards">{cards}</div>{recortes}
     <nav aria-label="Seções"><a href="#contas">Lançamentos</a><a href="/padroes?mes={mes}">Padrões mensais</a>
     <a href="/tipos?mes={mes}">Tipos de conta</a><a href="/contas-financeiras?mes={mes}">Contas financeiras</a><a href="/historico?mes={mes}">Visão ampla</a>
+    <a href="/graficos?mes={mes}">Gráficos</a>
     <a href="#projecao">Projeção variável</a><a href="#ano">Visão anual</a></nav>
     <section class="bloco" id="contas"><div class="titulo" id="novo-lancamento"><div><h2>Lançamentos</h2>
     <p>Receitas pela data esperada. Despesas pelo vencimento. Baixas até {data_br(d['corte'])}.</p></div>
@@ -266,7 +270,11 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeir
             acao = (f'<details><summary>Estornar baixa</summary><form class="estorno" method="post" action="/pagamento/estornar">{ctx}'
                     f'<input type="hidden" name="pagamento" value="{p["id"]}">'
                     '<label>Motivo<input name="motivo" required maxlength="300"></label><button>Confirmar estorno</button></form></details>')
-        linhas.append((data_br(p['data']), dinheiro(p['valor']), estado, acao))
+            acao += (f'<details id="baixa-{p["id"]}"><summary>Informar conta</summary><form class="estorno" method="post" action="/pagamento/financeira">{ctx}'
+                     f'<input type="hidden" name="pagamento" value="{p["id"]}">'
+                     f'{seletor_conta_financeira(financeiras,mes,"Conta usada",p["conta_financeira_id"],link=False)}'
+                     '<button>Salvar conta</button></form></details>')
+        linhas.append((data_br(p['data']), dinheiro(p['valor']), escape(p['conta_financeira_nome'] or 'Sem conta definida'), estado, acao))
     titulo_pendencia = 'A receber' if recebido else 'A pagar'
     if situacao == 'sem_pendencia':
         titulo_pendencia, pendente = 'Sem pendência', 0
@@ -300,6 +308,7 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeir
         <div><button>Salvar situação</button></div></form>
         {tabela(('Data','Situação','Motivo'), revisoes, 'Nenhuma revisão registrada.')}</section>'''
     entrada = form or {}
+    rotulo_baixa = 'Em qual conta recebeu?' if recebido else 'De qual conta saiu?'
     return pagina(conta['descricao'], f'''<header>{marca()}<nav aria-label="Orçamento">
     <a href="/?mes={mes}">Voltar ao mês</a><a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>
     <div class="hero"><div><p class="rotulo">{conta['tipo'].upper()}</p><h1>{nome}</h1>
@@ -308,9 +317,10 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeir
     {alerta}<div class="cards">{cards}</div>
     <section class="bloco" id="baixas"><h2>Registrar {registro}</h2><form class="grade" method="post" action="/pagamento">{ctx}
     <input type="hidden" name="operacao" value="{operacao}">{campo_data('data','Data',hoje,digitada=entrada.get('data'))}
-    {campo_valor('valor','Valor',inicial=entrada.get('valor',''))}<div><button>Registrar</button></div></form>
+    {campo_valor('valor','Valor',inicial=entrada.get('valor',''))}
+    {seletor_conta_financeira(financeiras,mes,rotulo_baixa,entrada.get('conta_financeira'))}<div><button>Registrar</button></div></form>
     <p>Use o estorno para corrigir uma baixa lançada por engano. O valor sai do caixa na data original, e o registro permanece no histórico.</p>
-    {tabela(('Data','Valor','Situação','Ação'), linhas, 'Nenhum movimento registrado.')}</section>{conciliacao}
+    {tabela(('Data','Valor','Conta usada','Situação','Ação'), linhas, 'Nenhum movimento registrado.')}</section>{conciliacao}
     <section class="bloco"><h2>Atualizar valor confirmado</h2><p>A previsão original continua disponível para comparação.</p>
     <form class="grade" method="post" action="/confirmado">{ctx}{campo_valor('valor','Valor confirmado')}
     <div><button>Confirmar valor</button></div></form></section>

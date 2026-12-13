@@ -15,7 +15,8 @@ def topo(mes):
     return (f'<header>{marca()}<nav aria-label="Orçamento"><a href="/?mes={mes}">Painel</a>'
             f'<a href="/padroes?mes={mes}">Padrões mensais</a><a href="/tipos?mes={mes}">Tipos de conta</a>'
             f'<a href="/contas-financeiras?mes={mes}">Contas financeiras</a>'
-            f'<a href="/historico?mes={mes}">Visão ampla</a><a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>')
+            f'<a href="/historico?mes={mes}">Visão ampla</a><a href="/graficos?mes={mes}">Gráficos</a>'
+            f'<a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>')
 
 
 def pagina_conciliacao(mes, contas, ano):
@@ -49,20 +50,6 @@ def pagina_tipos(mes, tipos, csrf, erro=''):
     {contexto(mes, csrf)}{campo_texto('nome','Nome do tipo','Ex.: Salário líquido',True)}
     <label>Natureza<select name="natureza"><option value="receita">Receita</option><option value="despesa">Despesa</option></select></label>
     <div><button>Cadastrar tipo</button></div></form></section><div class="catalogo">{''.join(secoes)}</div>''')
-
-
-def pagina_contas_financeiras(mes, contas, csrf, erro=''):
-    alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
-    linhas = [(escape(c['nome']),) for c in contas]
-    return pagina('Contas financeiras', f'''{topo(mes)}<div class="hero"><div><h1>Contas financeiras</h1>
-    <p>Cadastre nomes para selecionar a conta de destino de uma receita ou a conta prevista para uma despesa.</p></div></div>
-    {alerta}<section class="bloco"><h2>Contas cadastradas</h2>
-    {tabela(('Conta',), linhas, 'Nenhuma conta financeira cadastrada.')}
-    <form class="grade" method="post" action="/conta-financeira">{contexto(mes, csrf)}
-    {campo_texto('nome','Nome da conta','Ex.: Conta principal ou Dinheiro',True)}
-    <div><button>Cadastrar conta</button></div></form>
-    <nav aria-label="Registrar previsão ou despesa"><a href="/?mes={mes}&amp;novo=receita#novo-lancamento">Prever receita</a>
-    <a href="/?mes={mes}&amp;novo=despesa#novo-lancamento">Cadastrar despesa</a></nav></section>''')
 
 
 def lista_padroes(mes, padroes, csrf, tipos, financeiras, erro=''):

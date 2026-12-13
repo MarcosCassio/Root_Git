@@ -56,7 +56,11 @@ Em um lançamento, use **Estornar baixa** para corrigir um pagamento ou recebime
 
 ## Contas financeiras
 
-Cadastre nomes em **Contas financeiras** para selecionar uma conta de destino em receitas ou uma conta prevista em despesas e padrões mensais. Para corrigir a conta de um lançamento antigo, abra o detalhe e salve a nova seleção. Uma conta financeira identifica onde o dinheiro é esperado. A forma de pagamento, como Pix ou boleto, é um campo separado. A seleção é opcional e serve como referência para o orçamento.
+Cadastre nomes em **Contas financeiras** para selecionar uma conta prevista nas receitas, despesas e padrões mensais. A conta realmente usada é informada separadamente ao registrar o recebimento ou pagamento. Para completar baixas antigas, abra **Baixas sem conta vinculada** em Contas financeiras e selecione a conta que aparece no extrato ou comprovante. A forma de pagamento, como Pix ou boleto, é um campo separado.
+
+Abra a conta e informe o **saldo no início do dia** de referência. O saldo calculado soma as baixas vinculadas e as transferências desse dia em diante. O total da tela soma as contas que já têm saldo inicial; uma conta sem saldo inicial é identificada como **A configurar**. Ao transferir, o valor sai da conta de origem e entra na de destino. A transferência aparece nos extratos, sem compor receitas ou despesas do orçamento.
+
+Em **Gráficos**, escolha o ano para comparar valores previstos, confirmados e realizados. A curva de saldo consolidado mostra os períodos em que todas as contas têm saldo inicial definido até a data de consulta. Os saldos são calculados com os dados registrados no app.
 
 ## Importar o modelo Excel de 2023
 
