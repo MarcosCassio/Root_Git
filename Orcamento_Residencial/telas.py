@@ -90,6 +90,12 @@ def seletor_tipos(tipos, natureza=None, selecionado=None):
     return '<label>Tipo de conta<select name="tipo_conta" data-tipo-conta required><option value="">Selecione</option>' + ''.join(grupos) + '</select></label>'
 
 
+def seletor_conta_financeira(contas, mes, rotulo, selecionada=None):
+    opcoes = ''.join(f'<option value="{c["id"]}"{" selected" if c["id"] == selecionada else ""}>{escape(c["nome"])}</option>' for c in contas)
+    return (f'<div><label>{rotulo}<select name="conta_financeira"><option value="">Sem conta definida</option>'
+            f'{opcoes}</select></label><small><a href="/contas-financeiras?mes={mes}">Gerenciar contas financeiras</a></small></div>')
+
+
 def campos_despesa(programada=1, variavel=0, pontual=0, padrao=False):
     escolha_programada = ''
     if not padrao:
@@ -117,17 +123,17 @@ def cartao(label, total, detalhe='', destaque=False):
     return f'<article class="cartao{classe}"><span>{label}</span><strong>{dinheiro(total)}</strong><small>{detalhe}</small></article>'
 
 
-def formulario_lancamento(natureza, mes, data_padrao, tipos, csrf):
+def formulario_lancamento(natureza, mes, data_padrao, tipos, financeiras, csrf):
     entrada = natureza == 'receita'
     titulo = 'Previsão de receita' if entrada else 'Cadastro de despesa'
     nota = ('Informe o que espera receber. Depois de salvar, registre o recebimento quando o dinheiro entrar.' if entrada
             else 'Informe o que espera pagar. Se já tiver a fatura, informe também o valor cobrado.')
     data = 'Quando espera receber?' if entrada else 'Quando vence?'
     rotulo_valor = 'Valor esperado da entrada' if entrada else 'Valor previsto da despesa'
-    rotulo_meio = 'Em qual conta espera receber? (opcional)' if entrada else 'Conta, cartão ou meio de pagamento'
+    rotulo_conta = 'Conta de destino (opcional)' if entrada else 'Conta de saída prevista (opcional)'
     opcoes = ''.join(f'<option value="{chave}">{rotulo}</option>' for chave, rotulo in CICLOS_LANCAMENTO.items())
     confirmado = '' if entrada else campo_valor('confirmado','Valor cobrado, se já souber',False)
-    campos = '' if entrada else campos_despesa()
+    campos = '' if entrada else campo_texto('meio','Meio de pagamento (opcional)','Ex.: Pix') + campos_despesa()
     botao = 'Salvar previsão' if entrada else 'Salvar despesa'
     return f'''<section class="formulario-lancamento"><h3>{titulo}</h3><p>{nota}</p>
     <form class="grade" method="post" action="/conta">{contexto(mes, csrf)}
@@ -140,11 +146,11 @@ def formulario_lancamento(natureza, mes, data_padrao, tipos, csrf):
     <small>O app repete o dia escolhido até esta data, inclusive.</small></div>
     {campo_valor('previsto',rotulo_valor)}{confirmado}
     {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}
-    {campo_texto('meio',rotulo_meio,'Ex.: Conta principal')}{campos}
+    {seletor_conta_financeira(financeiras,mes,rotulo_conta)}{campos}
     <div><button>{botao}</button></div></form></section>'''
 
 
-def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pessoa='', novo=''):
+def painel(mes, d, anual, csrf, hoje, fechado, tipos, financeiras, erro='', pessoas=(), pessoa='', novo=''):
     ano, numero = mes.split('-')
     periodo = f'{MESES[int(numero)-1]} de {ano}'
     data_padrao = hoje if mes == hoje[:7] else mes + '-01'
@@ -174,7 +180,8 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
         if resto and c['pago'] and c['situacao'] in ('normal', 'em_aberto'):
             estado += ' · parcial'
         classificacao = f'{c["tipo"].capitalize()}<small>{grupo_despesa(c)}</small>' if c['tipo'] == 'despesa' else 'Receita'
-        linhas.append((f'{nome}<small>{escape(c["categoria"])} · {escape(c["pessoa"])}</small>',
+        financeira = f' · {escape(c["conta_financeira_nome"])}' if c['conta_financeira_nome'] else ''
+        linhas.append((f'{nome}<small>{escape(c["categoria"])} · {escape(c["pessoa"])}{financeira}</small>',
                        data_br(c['vencimento']), classificacao, dinheiro(c['previsto']),
                        valor(c['confirmado']), dinheiro(c['pago']), f'{pendencia}<small>{estado}</small>{acao}'))
     avisos = []
@@ -215,13 +222,13 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
         recortes += (f'<li>{dinheiro(d["incerto"])} de faturas <a href="/conciliacao?mes={mes}">a conciliar</a> '
                      'fora das pendências projetadas.</li>')
     recortes = f'<ul class="aviso recortes">{recortes}</ul>' if recortes else ''
-    formulario = formulario_lancamento(novo, mes, data_padrao, tipos, csrf) if novo in ('receita','despesa') else ''
+    formulario = formulario_lancamento(novo, mes, data_padrao, tipos, financeiras, csrf) if novo in ('receita','despesa') else ''
     return pagina(periodo, f'''<header>{marca()}<form method="post" action="/sair">{ctx}<button class="secundario">Sair</button></form></header>
     <div class="hero"><div><p class="rotulo">VISÃO MENSAL</p><h1>{periodo}</h1></div>
     <form class="linha" method="get">{campo_data('mes','Período',mes,True)}<button class="secundario">Ver mês</button></form></div>
     {alerta}<div class="cards">{cards}</div>{recortes}
     <nav aria-label="Seções"><a href="#contas">Lançamentos</a><a href="/padroes?mes={mes}">Padrões mensais</a>
-    <a href="/tipos?mes={mes}">Tipos de conta</a><a href="/historico?mes={mes}">Visão ampla</a>
+    <a href="/tipos?mes={mes}">Tipos de conta</a><a href="/contas-financeiras?mes={mes}">Contas financeiras</a><a href="/historico?mes={mes}">Visão ampla</a>
     <a href="#projecao">Projeção variável</a><a href="#ano">Visão anual</a></nav>
     <section class="bloco" id="contas"><div class="titulo" id="novo-lancamento"><div><h2>Lançamentos</h2>
     <p>Receitas pela data esperada. Despesas pelo vencimento. Baixas até {data_br(d['corte'])}.</p></div>
@@ -240,7 +247,7 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
     {tabela(('Mês','Receita prevista','Despesa prevista','Despesa confirmada','Fluxo em caixa','Resultado projetado'), anos, '')}</section>''')
 
 
-def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, erro='', form=None):
+def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeiras, erro='', form=None):
     nome = escape(conta['descricao'])
     mes = conta['vencimento'][:7]
     ctx = contexto(mes, csrf) + f'<input type="hidden" name="conta" value="{conta["id"]}">'
@@ -270,6 +277,14 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, erro='', 
                      cartao(titulo_pendencia, pendente, destaque=True)))
     registro = 'recebimento' if recebido else 'pagamento'
     data_esperada = 'Recebimento esperado em' if recebido else 'Vence em'
+    financeira = next((c['nome'] for c in financeiras if c['id'] == conta['conta_financeira_id']), 'Sem conta definida')
+    rotulo_financeira = 'Conta de destino' if recebido else 'Conta de saída prevista'
+    meio = ''
+    if conta['meio'] and conta['meio'] != 'A definir':
+        if not recebido:
+            meio = f' · Meio de pagamento: {escape(conta["meio"])}'
+        elif conta['conta_financeira_id'] is None:
+            meio = f' · Referência anterior: {escape(conta["meio"])}'
     grupo = '' if recebido else f' · {grupo_despesa(conta)}'
     campos = '' if recebido else campos_despesa(conta['programada'], conta['variavel'], conta['pontual'])
     alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
@@ -288,7 +303,8 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, erro='', 
     return pagina(conta['descricao'], f'''<header>{marca()}<nav aria-label="Orçamento">
     <a href="/?mes={mes}">Voltar ao mês</a><a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>
     <div class="hero"><div><p class="rotulo">{conta['tipo'].upper()}</p><h1>{nome}</h1>
-    <p>{escape(conta['categoria'])}{grupo} · {escape(conta['pessoa'])} · {escape(conta['meio'])} · {data_esperada} {data_br(conta['vencimento'])}</p></div></div>
+    <p>{escape(conta['categoria'])}{grupo} · {escape(conta['pessoa'])} · {data_esperada} {data_br(conta['vencimento'])}</p>
+    <p>{rotulo_financeira}: {escape(financeira)}{meio}</p></div></div>
     {alerta}<div class="cards">{cards}</div>
     <section class="bloco" id="baixas"><h2>Registrar {registro}</h2><form class="grade" method="post" action="/pagamento">{ctx}
     <input type="hidden" name="operacao" value="{operacao}">{campo_data('data','Data',hoje,digitada=entrada.get('data'))}
@@ -301,4 +317,7 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, erro='', 
     <section class="bloco"><h2>Classificação do lançamento</h2>
     <form class="grade" method="post" action="/conta/classificar">{ctx}
     {seletor_tipos(tipos, conta['tipo'], conta['tipo_conta_id'])}{campos}
-    <div><button>Salvar classificação</button></div></form></section>''')
+    <div><button>Salvar classificação</button></div></form></section>
+    <section class="bloco"><h2>{rotulo_financeira}</h2><form class="grade" method="post" action="/conta/financeira">{ctx}
+    {seletor_conta_financeira(financeiras,mes,rotulo_financeira,conta['conta_financeira_id'])}
+    <div><button>Salvar conta</button></div></form></section>''')

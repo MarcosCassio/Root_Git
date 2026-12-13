@@ -20,11 +20,12 @@ def contas_no_corte(db, casa, corte, fim, inicio=None):
     periodo = 'c.vencimento<=?' if inicio is None else 'c.vencimento BETWEEN ? AND ?'
     datas = (fim,) if inicio is None else (inicio, fim)
     return db.execute(f'''
-        SELECT c.*, l.padrao_id,
+        SELECT c.*, l.padrao_id, f.nome conta_financeira_nome,
             COALESCE((SELECT SUM(p.valor) FROM pagamento_ativo p WHERE p.conta_id=c.id AND p.data<=?),0) pago,
             COALESCE((SELECT r.situacao FROM conciliacao_conta r WHERE r.conta_id=c.id AND r.data<=?
                       ORDER BY r.data DESC,r.id DESC LIMIT 1),'normal') situacao
         FROM conta c LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
+        LEFT JOIN conta_financeira f ON f.id=c.conta_financeira_id
         WHERE c.casa_id=? AND {periodo}
         ORDER BY c.vencimento,c.id
     ''', (corte, corte, casa, *datas)).fetchall()

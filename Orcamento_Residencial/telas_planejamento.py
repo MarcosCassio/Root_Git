@@ -3,7 +3,7 @@ from html import escape
 from financeiro import dinheiro
 from conciliacao import falta_liquidar, valor_considerado
 from historico import deslocar_mes
-from telas import MESES, campo_data, campo_texto, campo_valor, campos_despesa, contexto, data_br, marca, pagina, seletor_tipos, tabela, valor
+from telas import MESES, campo_data, campo_texto, campo_valor, campos_despesa, contexto, data_br, marca, pagina, seletor_conta_financeira, seletor_tipos, tabela, valor
 from tipos_conta import grupo_despesa
 
 
@@ -14,6 +14,7 @@ def mes_nome(mes):
 def topo(mes):
     return (f'<header>{marca()}<nav aria-label="Orçamento"><a href="/?mes={mes}">Painel</a>'
             f'<a href="/padroes?mes={mes}">Padrões mensais</a><a href="/tipos?mes={mes}">Tipos de conta</a>'
+            f'<a href="/contas-financeiras?mes={mes}">Contas financeiras</a>'
             f'<a href="/historico?mes={mes}">Visão ampla</a><a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>')
 
 
@@ -50,7 +51,21 @@ def pagina_tipos(mes, tipos, csrf, erro=''):
     <div><button>Cadastrar tipo</button></div></form></section><div class="catalogo">{''.join(secoes)}</div>''')
 
 
-def lista_padroes(mes, padroes, csrf, tipos, erro=''):
+def pagina_contas_financeiras(mes, contas, csrf, erro=''):
+    alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
+    linhas = [(escape(c['nome']),) for c in contas]
+    return pagina('Contas financeiras', f'''{topo(mes)}<div class="hero"><div><h1>Contas financeiras</h1>
+    <p>Cadastre nomes para selecionar a conta de destino de uma receita ou a conta prevista para uma despesa.</p></div></div>
+    {alerta}<section class="bloco"><h2>Contas cadastradas</h2>
+    {tabela(('Conta',), linhas, 'Nenhuma conta financeira cadastrada.')}
+    <form class="grade" method="post" action="/conta-financeira">{contexto(mes, csrf)}
+    {campo_texto('nome','Nome da conta','Ex.: Conta principal ou Dinheiro',True)}
+    <div><button>Cadastrar conta</button></div></form>
+    <nav aria-label="Registrar previsão ou despesa"><a href="/?mes={mes}&amp;novo=receita#novo-lancamento">Prever receita</a>
+    <a href="/?mes={mes}&amp;novo=despesa#novo-lancamento">Cadastrar despesa</a></nav></section>''')
+
+
+def lista_padroes(mes, padroes, csrf, tipos, financeiras, erro=''):
     alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
     linhas = []
     for p in padroes:
@@ -68,13 +83,14 @@ def lista_padroes(mes, padroes, csrf, tipos, erro=''):
     <form class="grade" action="/padrao" method="post">{contexto(mes, csrf)}
     {campo_texto('descricao','Descrição','Ex.: Salário líquido TJMA',True)}
     {seletor_tipos(tipos)}{campos_despesa(padrao=True)}
-    {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}{campo_texto('meio','Conta ou meio de pagamento','A definir')}
+    {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}
+    {seletor_conta_financeira(financeiras,mes,'Conta prevista (opcional)')}
     <label><span data-dia-padrao>Dia do mês</span><input name="dia" type="number" min="1" max="31" required></label>
     {campo_data('inicio','Primeiro mês',mes,True)}{campo_data('fim','Último mês, se houver','',True,False)}
     {campo_valor('valor','Valor mensal inicial')}<div><button>Salvar padrão</button></div></form></details></section>''')
 
 
-def detalhe_padrao(mes, p, versoes, lancamentos, vinculo, csrf, erro=''):
+def detalhe_padrao(mes, p, versoes, lancamentos, vinculo, csrf, financeiras, erro=''):
     ctx = contexto(mes, csrf) + f'<input type="hidden" name="padrao" value="{p["id"]}">'
     alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
     ativa = p['inicio'] <= mes <= (p['fim'] or '9999-12')
@@ -105,7 +121,10 @@ def detalhe_padrao(mes, p, versoes, lancamentos, vinculo, csrf, erro=''):
     <p>Use um registro que já existe para preservar seus valores e pagamentos.</p>{vincular}</section>
     <section class="bloco"><h2>Encerramento do padrão</h2><p>Defina o último mês previsto, por exemplo ao terminar um parcelamento.</p>
     <form class="grade" method="post" action="/padrao/fim">{ctx}
-    {campo_data('fim','Último mês, se houver',p['fim'] or '',True,False)}<div><button>Salvar período</button></div></form></section>''')
+    {campo_data('fim','Último mês, se houver',p['fim'] or '',True,False)}<div><button>Salvar período</button></div></form></section>
+    <section class="bloco"><h2>Conta prevista</h2><form class="grade" method="post" action="/padrao/financeira">{ctx}
+    {seletor_conta_financeira(financeiras,mes,'Conta prevista (opcional)',p['conta_financeira_id'])}
+    <div><button>Salvar conta</button></div></form></section>''')
 
 
 def celula_historico(registros, mes, modo):

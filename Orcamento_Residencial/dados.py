@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 from tipos_conta import cadastrar_tipo, inicializar_catalogo
+from contas_financeiras import cadastrar_conta_financeira, nome_destino_anterior
 
 
 PASTA = Path(__file__).resolve().parent / 'dados'
@@ -15,6 +16,10 @@ CREATE TABLE IF NOT EXISTS tipo_conta (
     id INTEGER PRIMARY KEY, casa_id INTEGER NOT NULL REFERENCES casa(id),
     natureza TEXT NOT NULL CHECK(natureza IN ('receita','despesa')), nome TEXT NOT NULL, chave TEXT NOT NULL,
     UNIQUE(casa_id,natureza,chave)
+);
+CREATE TABLE IF NOT EXISTS conta_financeira (
+    id INTEGER PRIMARY KEY, casa_id INTEGER NOT NULL REFERENCES casa(id),
+    nome TEXT NOT NULL, chave TEXT NOT NULL, UNIQUE(casa_id,chave)
 );
 CREATE TABLE IF NOT EXISTS acesso (id INTEGER PRIMARY KEY CHECK(id=1), casa_id INTEGER NOT NULL REFERENCES casa(id), sal BLOB NOT NULL, segredo BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sessao (chave TEXT PRIMARY KEY, acesso_id INTEGER NOT NULL REFERENCES acesso(id), expira INTEGER NOT NULL);
@@ -126,6 +131,27 @@ def migrar_conciliacao(db):
     db.execute('PRAGMA user_version=2')
 
 
+def migrar_contas_financeiras(db):
+    if db.execute('PRAGMA user_version').fetchone()[0] >= 3:
+        return
+    for tabela in ('conta', 'padrao'):
+        db.execute(f'ALTER TABLE {tabela} ADD COLUMN conta_financeira_id INTEGER REFERENCES conta_financeira(id)')
+        anteriores = db.execute(f"SELECT DISTINCT casa_id,meio FROM {tabela} WHERE tipo='receita'").fetchall()
+        for casa, meio in anteriores:
+            nome = nome_destino_anterior(meio)
+            if nome:
+                vinculada = cadastrar_conta_financeira(db, casa, nome, aceitar_existente=True)
+                db.execute(f"UPDATE {tabela} SET conta_financeira_id=? WHERE casa_id=? AND tipo='receita' AND meio=?",
+                           (vinculada, casa, meio))
+        db.execute(f'CREATE INDEX {tabela}_conta_financeira ON {tabela}(conta_financeira_id)')
+        for evento, sufixo in (('INSERT', 'novo'), ('UPDATE OF casa_id,conta_financeira_id', 'alterado')):
+            db.execute(f'''CREATE TRIGGER {tabela}_conta_financeira_{sufixo} BEFORE {evento} ON {tabela}
+                          WHEN NEW.conta_financeira_id IS NOT NULL AND NOT EXISTS (
+                              SELECT 1 FROM conta_financeira f WHERE f.id=NEW.conta_financeira_id AND f.casa_id=NEW.casa_id
+                          ) BEGIN SELECT RAISE(ABORT,'Conta financeira de outro orçamento'); END''')
+    db.execute('PRAGMA user_version=3')
+
+
 def primeiro_acesso(db, senha):
     sal = secrets.token_bytes(16)
     segredo = derivar(senha, sal)
@@ -144,6 +170,7 @@ def preparar(arquivo, senha=None):
         db.executescript(SCHEMA)
         migrar_tipos_conta(db)
         migrar_conciliacao(db)
+        migrar_contas_financeiras(db)
         if senha is None:
             return acesso_configurado(db)
         if len(senha) < 12:

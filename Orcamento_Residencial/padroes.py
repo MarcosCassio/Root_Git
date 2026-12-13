@@ -27,12 +27,13 @@ def listar(db, casa, mes):
 
 def vigentes(db, casa, mes):
     return db.execute('''
-        SELECT p.*, v.valor, v.vigencia
+        SELECT p.*, v.valor, v.vigencia, f.nome conta_financeira_nome
           FROM padrao p JOIN padrao_valor v ON v.id=(
               SELECT id FROM padrao_valor WHERE padrao_id=p.id AND vigencia<=?
               ORDER BY vigencia DESC,id DESC LIMIT 1
           )
           LEFT JOIN padrao_lancamento l ON l.padrao_id=p.id AND l.mes=?
+          LEFT JOIN conta_financeira f ON f.id=p.conta_financeira_id
          WHERE p.casa_id=? AND p.inicio<=? AND (p.fim IS NULL OR p.fim>=?) AND l.conta_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM mes_encerrado WHERE casa_id=p.casa_id AND mes=?)
     ''', (mes, mes, casa, mes, mes, mes)).fetchall()
@@ -119,10 +120,10 @@ def vincular_ou_gerar(db, casa, mes, padrao_id, conta_id=None):
         if any(possivelmente_duplicado(p, c) for c in existentes):
             raise ValueError('Há um lançamento com o mesmo nome neste mês. Vincule-o ao padrão.')
         conta_id = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,
-                                                   previsto,confirmado,variavel,pontual,tipo_conta_id,programada)
-                                 VALUES(?,?,?,?,?,?,?,?,NULL,?,0,?,?)''',
+                                                   previsto,confirmado,variavel,pontual,tipo_conta_id,programada,conta_financeira_id)
+                                 VALUES(?,?,?,?,?,?,?,?,NULL,?,0,?,?,?)''',
                               (casa, p['tipo'], p['descricao'], p['categoria'], p['pessoa'], p['meio'],
                                vencimento_do_mes(mes, p['dia']), p['valor'], p['variavel'], p['tipo_conta_id'],
-                               1 if p['tipo'] == 'despesa' else None)).lastrowid
+                               1 if p['tipo'] == 'despesa' else None, p['conta_financeira_id'])).lastrowid
     db.execute('INSERT INTO padrao_lancamento(padrao_id,mes,conta_id) VALUES(?,?,?)', (padrao_id, mes, conta_id))
     return conta_id

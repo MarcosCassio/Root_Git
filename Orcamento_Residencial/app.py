@@ -11,11 +11,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from dados import PASTA, acesso_configurado, chave, conectar, criar_sessao, preparar, primeiro_acesso
 from conciliacao import buscar_lancamento, estornar, fila, historico_conciliacao, movimentos, registrar_baixa, registrar_conciliacao
+from contas_financeiras import cadastrar_conta_financeira, listar_contas_financeiras, selecionar_conta_financeira
 from financeiro import centavos, data_valida, hoje, mes_valido, resumo
 from historico import grade_mensal
 from padroes import buscar, listar, reajustes, vencimento_deslocado, vencimentos_da_serie, vincular_ou_gerar
 from telas import configurar_senha, detalhe, login, painel
-from telas_planejamento import detalhe_padrao, lista_padroes, pagina_conciliacao, pagina_tipos, visao_ampla
+from telas_planejamento import detalhe_padrao, lista_padroes, pagina_conciliacao, pagina_contas_financeiras, pagina_tipos, visao_ampla
 from tipos_conta import buscar_tipo, cadastrar_tipo, listar_tipos
 
 
@@ -110,9 +111,11 @@ class Aplicacao(BaseHTTPRequestHandler):
                 return self.responder(self.pagina(db, casa, mes, pessoa=filtros.get('pessoa', [''])[0],
                                                   novo=filtros.get('novo', [''])[0]))
             if url.path == '/padroes':
-                return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), listar_tipos(db, casa)))
+                return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), listar_tipos(db, casa), listar_contas_financeiras(db, casa)))
             if url.path == '/tipos':
                 return self.responder(pagina_tipos(mes, listar_tipos(db, casa), self.csrf()))
+            if url.path == '/contas-financeiras':
+                return self.responder(pagina_contas_financeiras(mes, listar_contas_financeiras(db, casa), self.csrf()))
             if url.path == '/conciliacao':
                 ano = filtros.get('ano', [''])[0]
                 contas = fila(db, casa, hoje())
@@ -141,7 +144,7 @@ class Aplicacao(BaseHTTPRequestHandler):
                                  (casa, padrao['tipo'], mes + '-01', mes + '-31')).fetchall()
         vinculo = db.execute('SELECT conta_id FROM padrao_lancamento WHERE padrao_id=? AND mes=?',
                              (padrao['id'], mes)).fetchone()
-        return detalhe_padrao(mes, padrao, reajustes(db, padrao['id']), lancamentos, vinculo, self.csrf(), erro)
+        return detalhe_padrao(mes, padrao, reajustes(db, padrao['id']), lancamentos, vinculo, self.csrf(), listar_contas_financeiras(db, casa), erro)
 
     def pagina(self, db, casa, mes, erro='', pessoa='', novo=''):
         referencia = hoje()
@@ -151,12 +154,13 @@ class Aplicacao(BaseHTTPRequestHandler):
         pessoas = sorted({c['pessoa'] for c in dados['contas']}, key=str.casefold)
         if pessoa in pessoas:
             dados['contas'] = [c for c in dados['contas'] if c['pessoa'] == pessoa]
-        return painel(mes, dados, anual, self.csrf(), referencia, bool(fechado), listar_tipos(db, casa), erro, pessoas, pessoa, novo)
+        return painel(mes, dados, anual, self.csrf(), referencia, bool(fechado), listar_tipos(db, casa),
+                      listar_contas_financeiras(db, casa), erro, pessoas, pessoa, novo)
 
     def pagina_conta(self, db, casa, conta, erro='', form=None):
         historico = historico_conciliacao(db, conta['id'])
         return detalhe(conta, movimentos(db, conta['id']), self.csrf(), hoje(), listar_tipos(db, casa),
-                       historico, secrets.token_urlsafe(24), erro, form)
+                       historico, secrets.token_urlsafe(24), listar_contas_financeiras(db, casa), erro, form)
 
     def do_POST(self):
         try:
@@ -209,13 +213,16 @@ class Aplicacao(BaseHTTPRequestHandler):
                 mensagem = 'Preencha todos os campos obrigatórios.' if isinstance(exc, KeyError) else str(exc)
                 if rota == '/tipo-conta':
                     return self.responder(pagina_tipos(mes, listar_tipos(db, casa), self.csrf(), mensagem), 400)
+                if rota == '/conta-financeira':
+                    return self.responder(pagina_contas_financeiras(mes, listar_contas_financeiras(db, casa), self.csrf(), mensagem), 400)
                 if rota == '/padrao':
-                    return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), listar_tipos(db, casa), mensagem), 400)
+                    return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), listar_tipos(db, casa),
+                                                        listar_contas_financeiras(db, casa), mensagem), 400)
                 if rota.startswith('/padrao/') and form.get('padrao', '').isascii() and form['padrao'].isdigit():
                     p = buscar(db, casa, int(form['padrao']))
                     if p:
                         return self.responder(self.pagina_padrao(db, casa, mes, p, mensagem), 400)
-                if rota in ('/pagamento', '/pagamento/estornar', '/conta/conciliar', '/confirmado', '/conta/classificar'):
+                if rota in ('/pagamento', '/pagamento/estornar', '/conta/conciliar', '/confirmado', '/conta/classificar', '/conta/financeira'):
                     c = buscar_lancamento(db, casa, form.get('conta'))
                     if c:
                         return self.responder(self.pagina_conta(db, casa, c, mensagem, form if rota == '/pagamento' else None), 400)
@@ -223,6 +230,9 @@ class Aplicacao(BaseHTTPRequestHandler):
             return self.redirecionar(destino)
 
     def gravar(self, db, casa, mes, rota, f):
+        if rota == '/conta-financeira':
+            cadastrar_conta_financeira(db, casa, f['nome'])
+            return f'/contas-financeiras?mes={mes}'
         if rota == '/tipo-conta':
             cadastrar_tipo(db, casa, f['natureza'], f['nome'])
             return f'/tipos?mes={mes}'
@@ -239,16 +249,17 @@ class Aplicacao(BaseHTTPRequestHandler):
             nome, pessoa = texto_curto(f['descricao']), texto_curto(f.get('pessoa') or 'Casa')
             _, variavel, _ = classificacao_despesa(tipo, f)
             meio, valor = texto_curto(f.get('meio') or 'A definir'), centavos(f['valor'])
+            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
             db.execute('BEGIN IMMEDIATE')
             existentes = db.execute('SELECT descricao,pessoa FROM padrao WHERE casa_id=? AND tipo=?', (casa, tipo))
             if any(r['descricao'].casefold() == nome.casefold() and r['pessoa'].casefold() == pessoa.casefold() for r in existentes):
                 raise ValueError('Já existe um padrão com esse nome, tipo e pessoa. Registre o reajuste nele.')
-            padrao_id = db.execute('''INSERT INTO padrao(casa_id,tipo,descricao,categoria,pessoa,meio,dia,inicio,fim,tipo_conta_id,variavel)
-                                      VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
-                                   (casa, tipo, nome, classe['nome'], pessoa, meio, dia, inicio, fim, classe['id'], variavel)).lastrowid
+            padrao_id = db.execute('''INSERT INTO padrao(casa_id,tipo,descricao,categoria,pessoa,meio,dia,inicio,fim,tipo_conta_id,variavel,conta_financeira_id)
+                                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+                                   (casa, tipo, nome, classe['nome'], pessoa, meio, dia, inicio, fim, classe['id'], variavel, financeira)).lastrowid
             db.execute('INSERT INTO padrao_valor(padrao_id,vigencia,valor) VALUES(?,?,?)', (padrao_id, inicio, valor))
             return f'/padrao/{padrao_id}?mes={mes}'
-        if rota in ('/padrao/reajuste', '/padrao/fim', '/padrao/usar'):
+        if rota in ('/padrao/reajuste', '/padrao/fim', '/padrao/usar', '/padrao/financeira'):
             padrao_id = int(f['padrao'])
             if rota == '/padrao/usar':
                 conta_id = int(f['conta']) if f.get('conta') else None
@@ -263,11 +274,14 @@ class Aplicacao(BaseHTTPRequestHandler):
                     raise ValueError('O reajuste precisa começar dentro do período do padrão.')
                 db.execute('INSERT INTO padrao_valor(padrao_id,vigencia,valor) VALUES(?,?,?)',
                            (padrao_id, vigencia, centavos(f['valor'])))
-            else:
+            elif rota == '/padrao/fim':
                 fim = mes_valido(f['fim']) if f.get('fim', '').strip() else None
                 if fim and fim < p['inicio']:
                     raise ValueError('O mês final precisa ser igual ou posterior ao início.')
                 db.execute('UPDATE padrao SET fim=? WHERE id=? AND casa_id=?', (fim, padrao_id, casa))
+            else:
+                financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
+                db.execute('UPDATE padrao SET conta_financeira_id=? WHERE id=? AND casa_id=?', (financeira, padrao_id, casa))
             return f'/padrao/{padrao_id}?mes={mes}'
         if rota == '/conta':
             classe = buscar_tipo(db, casa, f.get('tipo_conta'), f.get('natureza') or None)
@@ -287,12 +301,13 @@ class Aplicacao(BaseHTTPRequestHandler):
             identificacao = (casa, tipo, texto_curto(f['descricao']), classe['nome'],
                              texto_curto(f.get('pessoa') or 'Casa'), texto_curto(f.get('meio') or 'A definir'))
             programada, variavel, pontual = classificacao_despesa(tipo, f)
+            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
             primeiro_id = None
             for n, data in enumerate(datas):
                 cursor = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,previsto,confirmado,
-                                                            variavel,pontual,tipo_conta_id,programada)
-                                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                                    (*identificacao, data, valor, confirmado if n == 0 else None, variavel, pontual, classe['id'], programada))
+                                                            variavel,pontual,tipo_conta_id,programada,conta_financeira_id)
+                                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                                    (*identificacao, data, valor, confirmado if n == 0 else None, variavel, pontual, classe['id'], programada, financeira))
                 if n == 0:
                     primeiro_id = cursor.lastrowid
             return f'/conta/{primeiro_id}'
@@ -306,6 +321,13 @@ class Aplicacao(BaseHTTPRequestHandler):
             db.execute('''UPDATE conta SET categoria=?,tipo_conta_id=?,programada=?,variavel=?,pontual=?
                            WHERE id=? AND casa_id=?''', (classe['nome'], classe['id'], programada, variavel, pontual, id_conta, casa))
             return f'/conta/{id_conta}'
+        if rota == '/conta/financeira':
+            c = buscar_lancamento(db, casa, f.get('conta'))
+            if c is None:
+                raise ValueError('Lançamento não encontrado.')
+            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
+            db.execute('UPDATE conta SET conta_financeira_id=? WHERE id=? AND casa_id=?', (financeira, c['id'], casa))
+            return f'/conta/{c["id"]}'
         if rota in ('/pagamento', '/confirmado', '/pagamento/estornar', '/conta/conciliar'):
             lancamento = buscar_lancamento(db, casa, f.get('conta'))
             if not lancamento:

@@ -54,6 +54,10 @@ Em **A conciliar**, confira as faturas importadas que não têm baixa integral r
 
 Em um lançamento, use **Estornar baixa** para corrigir um pagamento ou recebimento lançado por engano. O movimento original e o motivo ficam no histórico. O total é recalculado na data original, inclusive quando a correção altera um mês anterior. Reenviar o mesmo formulário de baixa não cria um segundo movimento.
 
+## Contas financeiras
+
+Cadastre nomes em **Contas financeiras** para selecionar uma conta de destino em receitas ou uma conta prevista em despesas e padrões mensais. Para corrigir a conta de um lançamento antigo, abra o detalhe e salve a nova seleção. Uma conta financeira identifica onde o dinheiro é esperado. A forma de pagamento, como Pix ou boleto, é um campo separado. A seleção é opcional e serve como referência para o orçamento.
+
 ## Importar o modelo Excel de 2023
 
 A importação usa `openpyxl` apenas para ler o arquivo. Instale a dependência caso ela ainda não esteja disponível:
