@@ -3,6 +3,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 import re
 
+from padroes import agrupar_previsoes
+
 
 def dinheiro(valor):
     return ('- ' if valor < 0 else '') + 'R$ ' + f'{abs(valor) // 100:,}'.replace(',', '.') + f',{abs(valor) % 100:02d}'
@@ -51,13 +53,20 @@ def data_valida(texto):
     raise ValueError('Informe uma data válida no formato DD/MM/AAAA.')
 
 
-def resumo(db, casa, mes):
+def lancamentos_mes(db, casa, mes):
     contas = db.execute('''
-        SELECT c.*, COALESCE(SUM(p.valor),0) pago
+        SELECT c.*, l.padrao_id, COALESCE(SUM(p.valor),0) pago
         FROM conta c LEFT JOIN pagamento p ON p.conta_id=c.id
-        WHERE c.casa_id=? AND substr(c.vencimento,1,7)=?
+        LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
+        WHERE c.casa_id=? AND c.vencimento BETWEEN ? AND ?
         GROUP BY c.id ORDER BY c.vencimento,c.id
-    ''', (casa, mes)).fetchall()
+    ''', (casa, mes + '-01', mes + '-31')).fetchall()
+    previsoes, revisar = agrupar_previsoes(db, casa, mes, contas)
+    return sorted([*contas, *previsoes], key=lambda c: (c['vencimento'], c['id'] or 0)), revisar
+
+
+def resumo(db, casa, mes):
+    contas, revisar = lancamentos_mes(db, casa, mes)
     fluxo = db.execute('''
         SELECT c.tipo, SUM(p.valor) valor FROM pagamento p JOIN conta c ON c.id=p.conta_id
         WHERE c.casa_id=? AND substr(p.data,1,7)=? GROUP BY c.tipo
@@ -95,6 +104,6 @@ def resumo(db, casa, mes):
         projecoes.append((categoria, estimado, comprometido, max(0, (estimado or 0) - comprometido), media, categoria in ajustes))
     reserva = sum(p[3] for p in projecoes)
     caixa = realizado.get('receita', 0) - realizado.get('despesa', 0)
-    return dict(contas=contas, realizado=realizado, previsto=previsto, pendente=pendente,
+    return dict(contas=contas, revisar_padroes=revisar, realizado=realizado, previsto=previsto, pendente=pendente,
                 projecoes=projecoes, meses=meses, reserva=reserva, caixa=caixa,
                 projetado=caixa + pendente['receita'] - pendente['despesa'] - reserva)

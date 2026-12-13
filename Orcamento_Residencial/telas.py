@@ -40,27 +40,30 @@ def configurar_senha(token, erro=''):
     <button>Criar senha e entrar</button></form></section>''', 'entrada')
 
 
-def tabela(cabecalhos, linhas, vazio):
+def tabela(cabecalhos, linhas, vazio, ampla=False):
     if not linhas:
         return f'<p class="vazio">{escape(vazio)}</p>'
     cabecalho = ''.join(f'<th scope="col">{h}</th>' for h in cabecalhos)
-    corpo = ''.join('<tr>' + ''.join(f'<td>{c}</td>' for c in linha) + '</tr>' for linha in linhas)
-    return f'<div class="tabela" tabindex="0"><table><thead><tr>{cabecalho}</tr></thead><tbody>{corpo}</tbody></table></div>'
+    corpo = ''.join('<tr>' + (f'<th scope="row">{linha[0]}</th>' if ampla else '')
+                    + ''.join(f'<td>{c}</td>' for c in (linha[1:] if ampla else linha)) + '</tr>' for linha in linhas)
+    classe = ' tabela-ampla' if ampla else ''
+    return f'<div class="tabela{classe}" tabindex="0"><table><thead><tr>{cabecalho}</tr></thead><tbody>{corpo}</tbody></table></div>'
 
 
 def data_br(data):
     return '/'.join(reversed(data.split('-')))
 
 
-def campo_data(nome, rotulo, inicial, periodo=False):
+def campo_data(nome, rotulo, inicial, periodo=False, requerido=True):
     formato = 'MM/AAAA' if periodo else 'DD/MM/AAAA'
     padrao = '[0-9]{2}/[0-9]{4}|[0-9]{6}' if periodo else '[0-9]{2}/[0-9]{2}/[0-9]{4}|[0-9]{8}'
     tipo = 'month' if periodo else 'date'
     acao = 'Escolher mês' if periodo else 'Abrir calendário'
+    required = ' required' if requerido else ''
     return (f'<div class="campo-data" data-calendario="{tipo}"><label for="campo-{nome}">{rotulo} ({formato})</label>'
             f'<div class="controle-data"><input id="campo-{nome}" name="{nome}" value="{data_br(inicial)}" '
             f'placeholder="{formato}" inputmode="numeric" autocomplete="off" '
-            f'maxlength="{len(formato)}" pattern="{padrao}" title="Formato {formato}" required>'
+            f'maxlength="{len(formato)}" pattern="{padrao}" title="Formato {formato}"{required}>'
             f'<button class="secundario botao-calendario" type="button" aria-label="{acao}" title="{acao}" hidden>'
             '<span class="icone-calendario" aria-hidden="true"></span></button>'
             f'<input class="seletor-calendario" type="{tipo}" aria-label="{acao}" hidden></div></div>')
@@ -97,11 +100,26 @@ def painel(mes, d, anual, csrf, hoje, fechado, erro='', pessoas=(), pessoa=''):
         total = c['confirmado'] if c['confirmado'] is not None else c['previsto']
         resto = max(0, total - c['pago'])
         estado = ('Em atraso' if c['vencimento'] < hoje else 'Em aberto') if resto else 'Quitado'
+        if c['id'] is None:
+            estado = 'Projeção recorrente'
+            acao = (f'<form method="post" action="/padrao/usar">{ctx}<input type="hidden" name="padrao" '
+                    f'value="{c["padrao_id"]}"><button class="secundario">Abrir lançamento</button></form>')
+            nome = f'<a href="/padrao/{c["padrao_id"]}?mes={mes}"><b>{escape(c["descricao"])}</b></a>'
+        else:
+            acao = ''
+            nome = f'<a href="/conta/{c["id"]}"><b>{escape(c["descricao"])}</b></a>'
         if resto and c['pago']:
             estado += ' · parcial'
-        linhas.append((f'<a href="/conta/{c["id"]}"><b>{escape(c["descricao"])}</b></a><small>{escape(c["categoria"])} · {escape(c["pessoa"])}</small>',
-                       data_br(c['vencimento']), c['tipo'].capitalize(), dinheiro(c['previsto']), dinheiro(c['pago']),
-                       f'{dinheiro(resto)}<small>{estado}</small>'))
+        linhas.append((f'{nome}<small>{escape(c["categoria"])} · {escape(c["pessoa"])}</small>',
+                       data_br(c['vencimento']), c['tipo'].capitalize(), dinheiro(c['previsto']),
+                       valor(c['confirmado']), dinheiro(c['pago']), f'{dinheiro(resto)}<small>{estado}</small>{acao}'))
+    avisos = []
+    for pendencia in d['revisar_padroes']:
+        p = pendencia['padrao']
+        avisos.append(f'<li><a href="/padrao/{p["id"]}?mes={mes}#vinculo">{escape(p["descricao"])} · {escape(p["pessoa"])}</a></li>')
+    revisao = ('<div class="aviso"><strong>Padrões para vincular</strong><p>Já há lançamentos com os mesmos nomes neste mês. '
+               'O painel usa os lançamentos existentes. Abra o padrão para confirmar o vínculo.</p><ul>'
+               + ''.join(avisos) + '</ul></div>') if avisos else ''
     previsoes = []
     for nome, estimado, comprometido, restante, media, manual in d['projecoes']:
         fonte = 'Ajuste manual' if manual else 'Média do histórico' if media is not None else 'Sem estimativa'
@@ -130,10 +148,11 @@ def painel(mes, d, anual, csrf, hoje, fechado, erro='', pessoas=(), pessoa=''):
     <div class="hero"><div><p class="rotulo">VISÃO MENSAL</p><h1>{periodo}</h1></div>
     <form class="linha" method="get">{campo_data('mes','Período',mes,True)}<button class="secundario">Ver mês</button></form></div>
     {alerta}<div class="cards">{cards}</div>
-    <nav aria-label="Seções"><a href="#contas">Lançamentos</a><a href="#projecao">Projeção variável</a><a href="#ano">Visão anual</a></nav>
+    <nav aria-label="Seções"><a href="#contas">Lançamentos</a><a href="/padroes?mes={mes}">Padrões mensais</a>
+    <a href="/historico?mes={mes}">Visão ampla</a><a href="#projecao">Projeção variável</a><a href="#ano">Visão anual</a></nav>
     <section class="bloco" id="contas"><div class="titulo"><div><h2>Lançamentos</h2><p>Receitas e despesas por vencimento.</p></div>{botao_fechamento}</div>
-    {filtro}
-    {tabela(('Lançamento','Vencimento','Tipo','Previsto','Realizado','Pendente'), linhas, 'Nenhum lançamento neste mês.')}
+    {revisao}{filtro}
+    {tabela(('Lançamento','Vencimento','Tipo','Previsto','Confirmado','Realizado','Pendente'), linhas, 'Nenhum lançamento neste mês.')}
     <details><summary>Novo lançamento</summary><form class="grade" method="post" action="/conta">{ctx}
     {campo_texto('descricao','Descrição','Ex.: Conta de energia',True)}
     <label>Tipo<select name="tipo"><option value="despesa">Despesa</option><option value="receita">Receita</option></select></label>

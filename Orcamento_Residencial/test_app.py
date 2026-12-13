@@ -79,6 +79,40 @@ class OrcamentoTest(unittest.TestCase):
             self.assertIsNone(db.execute("SELECT confirmado FROM conta WHERE vencimento='2020-05-30'").fetchone()[0])
         postar('/estimativa', categoria='Alimento', valor='250')
         self.assertIn('R$ 150,00', solicitar('/?mes=2020-04')[1])
+
+        destino = postar('/padrao', tipo='receita', descricao='Salário líquido', categoria='Trabalho',
+                         pessoa='Pessoa de teste', dia=31, inicio='04/2020', fim='06/2020', valor='2000')
+        padrao = destino.split('?')[0].split('/')[-1]
+        self.assertIn('Histórico de valores', solicitar(destino)[1])
+        postar('/padrao/reajuste', padrao=padrao, vigencia='05/2020', valor='2200')
+        postar('/padrao/reajuste', padrao=padrao, vigencia='05/2020', valor='2300')
+        self.assertIn('R$ 2.000,00', solicitar('/?mes=2020-04')[1])
+        historico = solicitar('/historico?mes=06%2F2020&janela=3')[1]
+        self.assertIn('Visão ampla', historico)
+        self.assertIn('R$ 2.300,00', historico)
+        self.assertIn('R$ 2.000,00', historico)
+
+        existente = postar('/conta', '2020-05', tipo='receita', descricao='Salário líquido', categoria='Trabalho',
+                            pessoa='Casa', vencimento='29/05/2020', previsto='2150')
+        self.assertIn('Padrões para vincular', solicitar('/?mes=2020-05')[1])
+        self.assertEqual(postar('/padrao/usar', '2020-05', padrao=padrao, conta=existente.split('/')[-1]), existente)
+        postar('/pagamento', '2020-05', conta=existente.split('/')[-1], data='01/06/2020', valor='2150')
+        caixa = solicitar('/historico?mes=06%2F2020&janela=3&modo=caixa')[1]
+        self.assertIn('R$ 2.150,00', caixa)
+        self.assertIn('01/06/2020', caixa)
+        self.assertNotIn('R$ 2.300,00', caixa)
+
+        gerado = postar('/padrao/usar', '2020-06', padrao=padrao)
+        self.assertEqual(postar('/padrao/usar', '2020-06', padrao=padrao), gerado)
+        postar('/padrao/reajuste', padrao=padrao, vigencia='06/2020', valor='2500')
+        with conectar(self.banco) as db:
+            self.assertEqual(resumo(db, 1, '2020-04')['previsto']['receita'], 200_000)
+            self.assertEqual(resumo(db, 1, '2020-05')['previsto']['receita'], 215_000)
+            self.assertEqual(resumo(db, 1, '2020-06')['previsto']['receita'], 230_000)
+            self.assertEqual(resumo(db, 1, '2020-06')['realizado']['receita'], 215_000)
+            self.assertEqual(resumo(db, 1, '2020-07')['previsto']['receita'], 0)
+            gravado = db.execute('SELECT vencimento FROM conta WHERE id=?', (int(gerado.split('/')[-1]),)).fetchone()
+            self.assertEqual(gravado['vencimento'], '2020-06-30')
         postar('/sair')
         self.assertNotIn('Visão anual', solicitar('/')[1])
 

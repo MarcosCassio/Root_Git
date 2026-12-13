@@ -25,8 +25,24 @@ CREATE TABLE IF NOT EXISTS pagamento (
 CREATE TABLE IF NOT EXISTS mes_encerrado (casa_id INTEGER REFERENCES casa(id), mes TEXT, PRIMARY KEY(casa_id,mes));
 CREATE TABLE IF NOT EXISTS estimativa (casa_id INTEGER REFERENCES casa(id), mes TEXT, categoria TEXT COLLATE NOCASE, valor INTEGER NOT NULL CHECK(valor>=0), PRIMARY KEY(casa_id,mes,categoria));
 CREATE TABLE IF NOT EXISTS importacao (casa_id INTEGER REFERENCES casa(id), origem TEXT, celula TEXT, conta_id INTEGER NOT NULL REFERENCES conta(id), PRIMARY KEY(casa_id,origem,celula));
+CREATE TABLE IF NOT EXISTS padrao (
+    id INTEGER PRIMARY KEY, casa_id INTEGER NOT NULL REFERENCES casa(id),
+    tipo TEXT NOT NULL CHECK(tipo IN ('receita','despesa')),
+    descricao TEXT NOT NULL COLLATE NOCASE, categoria TEXT NOT NULL, pessoa TEXT NOT NULL COLLATE NOCASE, meio TEXT NOT NULL,
+    dia INTEGER NOT NULL CHECK(dia BETWEEN 1 AND 31), inicio TEXT NOT NULL, fim TEXT,
+    CHECK(fim IS NULL OR fim >= inicio), UNIQUE(casa_id,tipo,descricao,pessoa)
+);
+CREATE TABLE IF NOT EXISTS padrao_valor (
+    id INTEGER PRIMARY KEY, padrao_id INTEGER NOT NULL REFERENCES padrao(id),
+    vigencia TEXT NOT NULL, valor INTEGER NOT NULL CHECK(valor>=0)
+);
+CREATE TABLE IF NOT EXISTS padrao_lancamento (
+    padrao_id INTEGER NOT NULL REFERENCES padrao(id), mes TEXT NOT NULL,
+    conta_id INTEGER NOT NULL UNIQUE REFERENCES conta(id), PRIMARY KEY(padrao_id,mes)
+);
 CREATE INDEX IF NOT EXISTS conta_casa_data ON conta(casa_id,vencimento);
 CREATE INDEX IF NOT EXISTS pagamento_conta ON pagamento(conta_id);
+CREATE INDEX IF NOT EXISTS padrao_valor_vigencia ON padrao_valor(padrao_id,vigencia DESC,id DESC);
 '''
 
 

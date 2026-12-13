@@ -32,6 +32,14 @@ Os testes automatizados rodam com `python -m unittest -v` e usam um banco tempor
 - A reserva adicional cobre apenas a parcela da estimativa que ainda não está representada por despesas variáveis da categoria. O resultado projetado usa o fluxo do mês, os compromissos pendentes com vencimento no mês e essa reserva.
 - Para compromissos recorrentes, a quantidade de meses gera um lançamento por mês. Um vencimento no dia 31 passa para o último dia nos meses mais curtos.
 
+## Padrões mensais com reajustes
+
+Use **Padrões mensais** para receitas como um salário líquido ou despesas como telefone e parcelas. Cadastre cada origem ou compromisso uma vez. Informe o mês inicial, o dia esperado e, para um compromisso com prazo, o último mês inclusive. Cadastre reajustes no mesmo padrão com o mês em que passam a valer. O orçamento escolhe o último valor vigente para cada mês, incluindo a revisão mais recente em caso de duas correções para a mesma vigência.
+
+As previsões entram automaticamente no painel dos meses em aberto. Use **Abrir lançamento** para gravar a previsão daquele mês e registrar o recebido ou pago, ou vincule um lançamento já existente na página do padrão. Reajustes posteriores não alteram lançamentos gravados. Quando o app encontra um possível lançamento duplicado pelo nome, tipo e pessoa, sinaliza o caso para vínculo e usa o lançamento existente nos totais até que seja revisado.
+
+Em **Visão ampla**, escolha uma janela móvel de 3, 6 ou 12 meses para comparar lançamentos ou consultar pagamentos e recebimentos pelo mês em que ocorreram. Os dados ficam organizados em colunas mensais, com links para os registros originais.
+
 ## Importar o modelo Excel de 2023
 
 A importação usa `openpyxl` apenas para ler o arquivo. Instale a dependência caso ela ainda não esteja disponível:

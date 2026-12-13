@@ -12,7 +12,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from dados import PASTA, acesso_configurado, chave, conectar, criar_sessao, preparar, primeiro_acesso
 from financeiro import centavos, data_valida, mes_valido, resumo
+from historico import grade_mensal
+from padroes import buscar, listar, reajustes, vincular_ou_gerar
 from telas import configurar_senha, detalhe, login, painel
+from telas_planejamento import detalhe_padrao, lista_padroes, visao_ampla
 
 
 def hoje():
@@ -28,7 +31,8 @@ def texto_curto(texto):
 
 def categoria(db, casa, nome):
     nome = texto_curto(nome)
-    opcoes = db.execute('SELECT categoria FROM conta WHERE casa_id=? UNION SELECT categoria FROM estimativa WHERE casa_id=?', (casa, casa))
+    opcoes = db.execute('''SELECT categoria FROM conta WHERE casa_id=? UNION SELECT categoria FROM estimativa WHERE casa_id=?
+                          UNION SELECT categoria FROM padrao WHERE casa_id=?''', (casa, casa, casa))
     return next((r[0] for r in opcoes if r[0].casefold() == nome.casefold()), nome)
 
 
@@ -97,15 +101,41 @@ class Aplicacao(BaseHTTPRequestHandler):
                 if conta:
                     pagamentos = db.execute('SELECT * FROM pagamento WHERE conta_id=? ORDER BY data,id', (conta['id'],)).fetchall()
                     return self.responder(detalhe(conta, pagamentos, self.csrf(), hoje()))
-            if url.path != '/':
-                return self.responder('Página não encontrada.', 404)
             filtros = parse_qs(url.query)
             mes = filtros.get('mes', [hoje()[:7]])[0]
             try:
                 mes = mes_valido(mes)
             except ValueError as exc:
                 return self.responder(self.pagina(db, casa, hoje()[:7], str(exc)), 400)
-            return self.responder(self.pagina(db, casa, mes, pessoa=filtros.get('pessoa', [''])[0]))
+            if url.path == '/':
+                return self.responder(self.pagina(db, casa, mes, pessoa=filtros.get('pessoa', [''])[0]))
+            if url.path == '/padroes':
+                return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf()))
+            if url.path.startswith('/padrao/') and url.path[8:].isascii() and url.path[8:].isdigit():
+                p = buscar(db, casa, int(url.path[8:]))
+                if p:
+                    return self.responder(self.pagina_padrao(db, casa, mes, p))
+            if url.path == '/historico':
+                tamanho = filtros.get('janela', ['6'])[0]
+                modo = filtros.get('modo', ['lancamentos'])[0]
+                if tamanho not in ('3', '6', '12') or modo not in ('lancamentos', 'caixa'):
+                    return self.responder('Selecione uma janela ou uma visão válida.', 400)
+                try:
+                    meses, grupos, revisar = grade_mensal(db, casa, mes, int(tamanho), modo)
+                    return self.responder(visao_ampla(meses, grupos, int(tamanho), modo, revisar))
+                except ValueError:
+                    return self.responder('A janela ultrapassa os limites do calendário.', 400)
+            return self.responder('Página não encontrada.', 404)
+
+    def pagina_padrao(self, db, casa, mes, padrao, erro=''):
+        lancamentos = db.execute('''SELECT c.id,c.descricao,c.pessoa,c.previsto,c.confirmado FROM conta c
+                                     LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
+                                    WHERE c.casa_id=? AND c.tipo=? AND c.vencimento BETWEEN ? AND ?
+                                      AND l.conta_id IS NULL ORDER BY c.descricao,c.id''',
+                                 (casa, padrao['tipo'], mes + '-01', mes + '-31')).fetchall()
+        vinculo = db.execute('SELECT conta_id FROM padrao_lancamento WHERE padrao_id=? AND mes=?',
+                             (padrao['id'], mes)).fetchone()
+        return detalhe_padrao(mes, padrao, reajustes(db, padrao['id']), lancamentos, vinculo, self.csrf(), erro)
 
     def pagina(self, db, casa, mes, erro='', pessoa=''):
         dados = resumo(db, casa, mes)
@@ -165,10 +195,60 @@ class Aplicacao(BaseHTTPRequestHandler):
             except (ValueError, KeyError) as exc:
                 db.rollback()
                 mensagem = 'Preencha todos os campos obrigatórios.' if isinstance(exc, KeyError) else str(exc)
+                if rota == '/padrao':
+                    return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), mensagem), 400)
+                if rota.startswith('/padrao/') and form.get('padrao', '').isascii() and form['padrao'].isdigit():
+                    p = buscar(db, casa, int(form['padrao']))
+                    if p:
+                        return self.responder(self.pagina_padrao(db, casa, mes, p, mensagem), 400)
                 return self.responder(self.pagina(db, casa, mes, mensagem), 400)
             return self.redirecionar(destino)
 
     def gravar(self, db, casa, mes, rota, f):
+        if rota == '/padrao':
+            tipo = f['tipo']
+            if tipo not in ('receita', 'despesa'):
+                raise ValueError('Selecione receita ou despesa.')
+            inicio = mes_valido(f['inicio'])
+            fim = mes_valido(f['fim']) if f.get('fim', '').strip() else None
+            if fim and fim < inicio:
+                raise ValueError('O mês final precisa ser igual ou posterior ao início.')
+            dia = int(f['dia'])
+            if not 1 <= dia <= 31:
+                raise ValueError('Escolha um dia entre 1 e 31.')
+            nome, pessoa = texto_curto(f['descricao']), texto_curto(f.get('pessoa') or 'Casa')
+            classe = categoria(db, casa, f['categoria'])
+            meio, valor = texto_curto(f.get('meio') or 'A definir'), centavos(f['valor'])
+            db.execute('BEGIN IMMEDIATE')
+            existentes = db.execute('SELECT descricao,pessoa FROM padrao WHERE casa_id=? AND tipo=?', (casa, tipo))
+            if any(r['descricao'].casefold() == nome.casefold() and r['pessoa'].casefold() == pessoa.casefold() for r in existentes):
+                raise ValueError('Já existe um padrão com esse nome, tipo e pessoa. Registre o reajuste nele.')
+            padrao_id = db.execute('''INSERT INTO padrao(casa_id,tipo,descricao,categoria,pessoa,meio,dia,inicio,fim)
+                                      VALUES(?,?,?,?,?,?,?,?,?)''',
+                                   (casa, tipo, nome, classe, pessoa, meio, dia, inicio, fim)).lastrowid
+            db.execute('INSERT INTO padrao_valor(padrao_id,vigencia,valor) VALUES(?,?,?)', (padrao_id, inicio, valor))
+            return f'/padrao/{padrao_id}?mes={mes}'
+        if rota in ('/padrao/reajuste', '/padrao/fim', '/padrao/usar'):
+            padrao_id = int(f['padrao'])
+            if rota == '/padrao/usar':
+                conta_id = int(f['conta']) if f.get('conta') else None
+                return f'/conta/{vincular_ou_gerar(db, casa, mes, padrao_id, conta_id)}'
+            db.execute('BEGIN IMMEDIATE')
+            p = buscar(db, casa, padrao_id)
+            if not p:
+                raise ValueError('Padrão não encontrado.')
+            if rota == '/padrao/reajuste':
+                vigencia = mes_valido(f['vigencia'])
+                if not p['inicio'] <= vigencia <= (p['fim'] or '9999-12'):
+                    raise ValueError('O reajuste precisa começar dentro do período do padrão.')
+                db.execute('INSERT INTO padrao_valor(padrao_id,vigencia,valor) VALUES(?,?,?)',
+                           (padrao_id, vigencia, centavos(f['valor'])))
+            else:
+                fim = mes_valido(f['fim']) if f.get('fim', '').strip() else None
+                if fim and fim < p['inicio']:
+                    raise ValueError('O mês final precisa ser igual ou posterior ao início.')
+                db.execute('UPDATE padrao SET fim=? WHERE id=? AND casa_id=?', (fim, padrao_id, casa))
+            return f'/padrao/{padrao_id}?mes={mes}'
         if rota == '/conta':
             tipo = f['tipo']
             if tipo not in ('receita', 'despesa'):
