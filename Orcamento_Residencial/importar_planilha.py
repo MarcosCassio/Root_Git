@@ -7,6 +7,7 @@ import warnings
 
 from dados import PASTA, conectar, preparar
 from financeiro import dinheiro
+from tipos_conta import cadastrar_tipo
 
 
 def valor_excel(celula):
@@ -72,9 +73,12 @@ def salvar(db, caminho, linhas, incluir_realizados):
             continue
         if db.execute('SELECT 1 FROM importacao WHERE casa_id=1 AND origem=? AND celula=?', (origem, celula)).fetchone():
             continue
-        cursor = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,previsto,confirmado,variavel,pontual)
-                               VALUES(1,?,?,?,'Casa',?,?,?,?,?,0)''',
-                            (tipo, descricao, categoria, meio, data, 0 if realizado else valor, valor if realizado else None, int(variavel)))
+        classe = cadastrar_tipo(db, 1, tipo, categoria, aceitar_existente=True)
+        cursor = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,previsto,confirmado,
+                                                    variavel,pontual,tipo_conta_id,programada)
+                               VALUES(1,?,?,?,'Casa',?,?,?,?,?,0,?,?)''',
+                            (tipo, descricao, classe['nome'], meio, data, 0 if realizado else valor, valor if realizado else None,
+                             int(variavel), classe['id'], 1 if tipo == 'despesa' and not realizado else None))
         if realizado:
             db.execute('INSERT INTO pagamento(conta_id,data,valor) VALUES(?,?,?)', (cursor.lastrowid, data, valor))
         db.execute('INSERT INTO importacao VALUES(1,?,?,?)', (origem, celula, cursor.lastrowid))

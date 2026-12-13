@@ -2,7 +2,8 @@ from html import escape
 
 from financeiro import dinheiro
 from historico import deslocar_mes
-from telas import MESES, campo_data, campo_texto, campo_valor, contexto, data_br, marca, pagina, tabela, valor
+from telas import MESES, campo_data, campo_texto, campo_valor, campos_despesa, contexto, data_br, marca, pagina, seletor_tipos, tabela, valor
+from tipos_conta import grupo_despesa
 
 
 def mes_nome(mes):
@@ -11,10 +12,25 @@ def mes_nome(mes):
 
 def topo(mes):
     return (f'<header>{marca()}<nav aria-label="Orçamento"><a href="/?mes={mes}">Painel</a>'
-            f'<a href="/padroes?mes={mes}">Padrões mensais</a><a href="/historico?mes={mes}">Visão ampla</a></nav></header>')
+            f'<a href="/padroes?mes={mes}">Padrões mensais</a><a href="/tipos?mes={mes}">Tipos de conta</a>'
+            f'<a href="/historico?mes={mes}">Visão ampla</a></nav></header>')
 
 
-def lista_padroes(mes, padroes, csrf, erro=''):
+def pagina_tipos(mes, tipos, csrf, erro=''):
+    alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
+    secoes = []
+    for natureza, rotulo in (('receita', 'Receitas'), ('despesa', 'Despesas')):
+        linhas = [(escape(t['nome']),) for t in tipos if t['natureza'] == natureza]
+        secoes.append(f'<section class="bloco"><h2>{rotulo}</h2>{tabela(("Tipo de conta",), linhas, "Nenhum tipo cadastrado.")}</section>')
+    return pagina('Tipos de conta', f'''{topo(mes)}<div class="hero"><div><h1>Tipos de conta</h1>
+    <p>Cadastre opções para selecionar nos lançamentos e nos padrões mensais.</p></div></div>{alerta}
+    <section class="bloco"><h2>Novo tipo de conta</h2><form class="grade" method="post" action="/tipo-conta">
+    {contexto(mes, csrf)}{campo_texto('nome','Nome do tipo','Ex.: Salário líquido',True)}
+    <label>Natureza<select name="natureza"><option value="receita">Receita</option><option value="despesa">Despesa</option></select></label>
+    <div><button>Cadastrar tipo</button></div></form></section><div class="catalogo">{''.join(secoes)}</div>''')
+
+
+def lista_padroes(mes, padroes, csrf, tipos, erro=''):
     alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
     linhas = []
     for p in padroes:
@@ -31,8 +47,7 @@ def lista_padroes(mes, padroes, csrf, erro=''):
     <details{' open' if erro or not padroes else ''}><summary>Novo padrão mensal</summary>
     <form class="grade" action="/padrao" method="post">{contexto(mes, csrf)}
     {campo_texto('descricao','Descrição','Ex.: Salário líquido TJMA',True)}
-    <label>Tipo<select name="tipo"><option value="receita">Receita</option><option value="despesa">Despesa</option></select></label>
-    {campo_texto('categoria','Categoria','Ex.: Rendimentos do trabalho',True)}
+    {seletor_tipos(tipos)}{campos_despesa(padrao=True)}
     {campo_texto('pessoa','Pessoa','Casa')}{campo_texto('meio','Conta ou meio de pagamento','A definir')}
     <label>Dia esperado ou de vencimento<input name="dia" type="number" min="1" max="31" required></label>
     {campo_data('inicio','Primeiro mês',mes,True)}{campo_data('fim','Último mês, se houver','',True,False)}
@@ -86,10 +101,11 @@ def celula_historico(registros, mes, modo):
             continue
         total = r['confirmado'] if r['confirmado'] is not None else r['previsto']
         estado = 'Confirmado' if r['confirmado'] is not None else 'Previsto'
+        grupo = f' · {grupo_despesa(r).lower()}' if r['tipo'] == 'despesa' else ''
         verbo = 'Recebido' if r['tipo'] == 'receita' else 'Pago'
         mostra_previsao = f'<small>Previsto {dinheiro(r["previsto"])}</small>' if r['previsto'] and total != r['previsto'] else ''
         itens.append(f'<div class="registro-historico"><a href="/conta/{r["id"]}">{dinheiro(total)}</a>'
-                     f'<small>{dia} · {estado.lower()}</small>{mostra_previsao}'
+                     f'<small>{dia} · {estado.lower()}{grupo}</small>{mostra_previsao}'
                      f'<small>{verbo} {dinheiro(r["pago"])}</small></div>')
     return ''.join(itens) or '<span aria-label="Sem registro">—</span>'
 

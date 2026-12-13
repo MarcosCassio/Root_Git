@@ -1,13 +1,14 @@
 from http.client import HTTPConnection
 from pathlib import Path
 import re
+import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 from urllib.parse import urlencode
 
 from app import servidor
-from dados import conectar, preparar
+from dados import SCHEMA, conectar, preparar
 from financeiro import data_valida, mes_valido, resumo
 from importar_planilha import salvar
 
@@ -61,13 +62,20 @@ class OrcamentoTest(unittest.TestCase):
             self.assertEqual(resposta.status, 303, html)
             return resposta.getheader('Location')
 
+        self.assertIn('Salário líquido', solicitar('/tipos?mes=2020-04')[1])
+        postar('/tipo-conta', natureza='despesa', nome='Alimento')
+        with conectar(self.banco) as db:
+            alimento = db.execute("SELECT id FROM tipo_conta WHERE nome='Alimento'").fetchone()[0]
+            salario = db.execute("SELECT id FROM tipo_conta WHERE nome='Salário líquido'").fetchone()[0]
+        self.assertEqual(solicitar('/tipo-conta', dict(csrf=csrf, natureza='despesa', nome=' ALIMENTO '))[0].status, 400)
+        self.assertIn('data-tipo-conta', painel)
         for mes, gasto in (('2020-01', '100'), ('2020-02', '200'), ('2020-03', '300')):
-            conta = postar('/conta', mes, tipo='despesa', descricao='Mercado', categoria='Alimento',
+            conta = postar('/conta', mes, tipo_conta=alimento, descricao='Mercado',
                            vencimento=mes + '-05', previsto=gasto, variavel=1).split('/')[-1]
             postar('/pagamento', mes, conta=conta, data=mes + '-05', valor=gasto)
             postar('/encerrar', mes)
 
-        conta = postar('/conta', tipo='despesa', descricao='Mercado de abril', categoria='alimento',
+        conta = postar('/conta', tipo_conta=alimento, descricao='Mercado de abril',
                        vencimento='30/04/2020', previsto='80', confirmado='', variavel=1, repeticoes=2).split('/')[-1]
         postar('/confirmado', conta=conta, valor='100')
         postar('/pagamento', conta=conta, data='29042020', valor='40')
@@ -77,10 +85,18 @@ class OrcamentoTest(unittest.TestCase):
             self.assertEqual(dados['reserva'], 10_000)
             self.assertEqual(dados['projetado'], -20_000)
             self.assertIsNone(db.execute("SELECT confirmado FROM conta WHERE vencimento='2020-05-30'").fetchone()[0])
-        postar('/estimativa', categoria='Alimento', valor='250')
+        postar('/estimativa', tipo_conta=alimento, valor='250')
         self.assertIn('R$ 150,00', solicitar('/?mes=2020-04')[1])
+        self.assertEqual(solicitar('/conta/classificar', dict(csrf=csrf, conta=conta, tipo_conta=salario))[0].status, 400)
+        postar('/conta/classificar', conta=conta, tipo_conta=alimento, programada=0, variavel=1)
+        with conectar(self.banco) as db:
+            dados = resumo(db, 1, '2020-04')
+            self.assertEqual(dados['reserva'], 25_000)
+            lancamento = next(c for c in dados['contas'] if c['id'] == int(conta))
+            self.assertEqual((lancamento['programada'], lancamento['variavel'], lancamento['pago']), (0, 1, 4_000))
+        self.assertIn('Não programada', solicitar('/?mes=2020-04')[1])
 
-        destino = postar('/padrao', tipo='receita', descricao='Salário líquido', categoria='Trabalho',
+        destino = postar('/padrao', tipo_conta=salario, descricao='Salário líquido',
                          pessoa='Pessoa de teste', dia=31, inicio='04/2020', fim='06/2020', valor='2000')
         padrao = destino.split('?')[0].split('/')[-1]
         self.assertIn('Histórico de valores', solicitar(destino)[1])
@@ -92,7 +108,7 @@ class OrcamentoTest(unittest.TestCase):
         self.assertIn('R$ 2.300,00', historico)
         self.assertIn('R$ 2.000,00', historico)
 
-        existente = postar('/conta', '2020-05', tipo='receita', descricao='Salário líquido', categoria='Trabalho',
+        existente = postar('/conta', '2020-05', tipo_conta=salario, descricao='Salário líquido',
                             pessoa='Casa', vencimento='29/05/2020', previsto='2150')
         self.assertIn('Padrões para vincular', solicitar('/?mes=2020-05')[1])
         self.assertEqual(postar('/padrao/usar', '2020-05', padrao=padrao, conta=existente.split('/')[-1]), existente)
@@ -111,8 +127,9 @@ class OrcamentoTest(unittest.TestCase):
             self.assertEqual(resumo(db, 1, '2020-06')['previsto']['receita'], 230_000)
             self.assertEqual(resumo(db, 1, '2020-06')['realizado']['receita'], 215_000)
             self.assertEqual(resumo(db, 1, '2020-07')['previsto']['receita'], 0)
-            gravado = db.execute('SELECT vencimento FROM conta WHERE id=?', (int(gerado.split('/')[-1]),)).fetchone()
+            gravado = db.execute('SELECT vencimento,tipo_conta_id FROM conta WHERE id=?', (int(gerado.split('/')[-1]),)).fetchone()
             self.assertEqual(gravado['vencimento'], '2020-06-30')
+            self.assertEqual(gravado['tipo_conta_id'], salario)
         postar('/sair')
         self.assertNotIn('Visão anual', solicitar('/')[1])
 
@@ -139,6 +156,26 @@ class OrcamentoTest(unittest.TestCase):
             data_valida('29/02/2023')
         with self.assertRaisesRegex(ValueError, 'MM/AAAA'):
             mes_valido('13/2024')
+
+    def test_migracao_do_catalogo_preserva_lancamento_e_pagamento(self):
+        antigo = self.banco.with_name('antigo.sqlite3')
+        with conectar(antigo) as db:
+            db.executescript(SCHEMA)
+            db.execute("INSERT INTO casa VALUES(1,'Casa de teste')")
+            db.execute('''INSERT INTO conta VALUES(1,1,'despesa','Conta anterior','Categoria anterior','Casa','Pix',
+                                                  '2020-01-01',99,100,1,0)''')
+            db.execute("INSERT INTO pagamento VALUES(1,1,'2020-01-01',80)")
+        preparar(antigo)
+        preparar(antigo)
+        with conectar(antigo) as db:
+            c = db.execute('SELECT * FROM conta WHERE id=1').fetchone()
+            t = db.execute('SELECT natureza,nome FROM tipo_conta WHERE id=?', (c['tipo_conta_id'],)).fetchone()
+            self.assertEqual(tuple(t), ('despesa', 'Categoria anterior'))
+            self.assertEqual((c['programada'], c['variavel'], c['previsto'], c['confirmado']), (None, 1, 99, 100))
+            self.assertEqual(db.execute('SELECT valor FROM pagamento WHERE conta_id=1').fetchone()[0], 80)
+            receita = db.execute("SELECT id FROM tipo_conta WHERE natureza='receita' LIMIT 1").fetchone()[0]
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute('UPDATE conta SET tipo_conta_id=? WHERE id=1', (receita,))
 
     def test_criacao_de_senha_local_uma_unica_vez(self):
         banco = self.banco.with_name('novo.sqlite3')

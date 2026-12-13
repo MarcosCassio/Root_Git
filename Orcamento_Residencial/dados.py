@@ -5,10 +5,17 @@ import secrets
 import sqlite3
 import time
 
+from tipos_conta import cadastrar_tipo, inicializar_catalogo
+
 
 PASTA = Path(__file__).resolve().parent / 'dados'
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS casa (id INTEGER PRIMARY KEY, nome TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tipo_conta (
+    id INTEGER PRIMARY KEY, casa_id INTEGER NOT NULL REFERENCES casa(id),
+    natureza TEXT NOT NULL CHECK(natureza IN ('receita','despesa')), nome TEXT NOT NULL, chave TEXT NOT NULL,
+    UNIQUE(casa_id,natureza,chave)
+);
 CREATE TABLE IF NOT EXISTS acesso (id INTEGER PRIMARY KEY CHECK(id=1), casa_id INTEGER NOT NULL REFERENCES casa(id), sal BLOB NOT NULL, segredo BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sessao (chave TEXT PRIMARY KEY, acesso_id INTEGER NOT NULL REFERENCES acesso(id), expira INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS conta (
@@ -62,6 +69,36 @@ def acesso_configurado(db):
     return bool(db.execute('SELECT 1 FROM acesso WHERE id=1').fetchone())
 
 
+def migrar_tipos_conta(db):
+    db.execute('BEGIN IMMEDIATE')
+    if db.execute('PRAGMA user_version').fetchone()[0] >= 1:
+        return
+    db.execute('ALTER TABLE conta ADD COLUMN programada INTEGER CHECK(programada IN (0,1))')
+    db.execute('ALTER TABLE padrao ADD COLUMN variavel INTEGER NOT NULL DEFAULT 0 CHECK(variavel IN (0,1))')
+    for tabela in ('conta', 'padrao'):
+        db.execute(f'ALTER TABLE {tabela} ADD COLUMN tipo_conta_id INTEGER REFERENCES tipo_conta(id)')
+        # Os textos anteriores continuam disponíveis nos registros e nos cálculos de estimativas existentes.
+        categorias = db.execute(f'SELECT DISTINCT casa_id,tipo,categoria FROM {tabela}').fetchall()
+        for casa, natureza, nome in categorias:
+            if nome.strip():
+                tipo = cadastrar_tipo(db, casa, natureza, nome, aceitar_existente=True)
+                db.execute(f'UPDATE {tabela} SET tipo_conta_id=? WHERE casa_id=? AND tipo=? AND categoria=?',
+                           (tipo['id'], casa, natureza, nome))
+        db.execute(f'CREATE INDEX {tabela}_tipo_conta ON {tabela}(tipo_conta_id)')
+        for evento, sufixo in (('INSERT', 'novo'), ('UPDATE OF casa_id,tipo,tipo_conta_id', 'alterado')):
+            db.execute(f'''CREATE TRIGGER {tabela}_tipo_conta_{sufixo} BEFORE {evento} ON {tabela}
+                          WHEN NEW.tipo_conta_id IS NOT NULL AND NOT EXISTS (
+                              SELECT 1 FROM tipo_conta t WHERE t.id=NEW.tipo_conta_id
+                                AND t.casa_id=NEW.casa_id AND t.natureza=NEW.tipo
+                          ) BEGIN SELECT RAISE(ABORT,'Tipo de conta incompatível'); END''')
+    for casa, nome in db.execute('SELECT DISTINCT casa_id,categoria FROM estimativa WHERE casa_id IS NOT NULL'):
+        if nome.strip():
+            cadastrar_tipo(db, casa, 'despesa', nome, aceitar_existente=True)
+    for (casa,) in db.execute('SELECT id FROM casa'):
+        inicializar_catalogo(db, casa)
+    db.execute('PRAGMA user_version=1')
+
+
 def primeiro_acesso(db, senha):
     sal = secrets.token_bytes(16)
     segredo = derivar(senha, sal)
@@ -69,6 +106,7 @@ def primeiro_acesso(db, senha):
     if acesso_configurado(db):
         return False
     db.execute("INSERT OR IGNORE INTO casa VALUES (1,'Orçamento familiar')")
+    inicializar_catalogo(db, 1)
     db.execute('INSERT INTO acesso VALUES (1,1,?,?)', (sal, segredo))
     return True
 
@@ -77,12 +115,14 @@ def preparar(arquivo, senha=None):
     arquivo.parent.mkdir(parents=True, exist_ok=True)
     with conectar(arquivo) as db:
         db.executescript(SCHEMA)
+        migrar_tipos_conta(db)
         if senha is None:
             return acesso_configurado(db)
         if len(senha) < 12:
             raise ValueError('Use uma senha de pelo menos 12 caracteres.')
         sal = secrets.token_bytes(16)
         db.execute("INSERT OR IGNORE INTO casa VALUES (1,'Orçamento familiar')")
+        inicializar_catalogo(db, 1)
         db.execute('''INSERT INTO acesso VALUES (1,1,?,?)
                       ON CONFLICT(id) DO UPDATE SET sal=excluded.sal,segredo=excluded.segredo''', (sal, derivar(senha, sal)))
         db.execute('DELETE FROM sessao')

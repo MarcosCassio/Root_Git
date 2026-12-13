@@ -53,7 +53,8 @@ def agrupar_previsoes(db, casa, mes, contas):
             revisar.append(dict(padrao=p, contas=candidatos))
         else:
             previsoes.append(dict(p, id=None, padrao_id=p['id'], pago=0, previsto=p['valor'], confirmado=None,
-                                  variavel=0, pontual=0, vencimento=vencimento_do_mes(mes, p['dia'])))
+                                  programada=1 if p['tipo'] == 'despesa' else None, pontual=0,
+                                  vencimento=vencimento_do_mes(mes, p['dia'])))
     return previsoes, revisar
 
 
@@ -84,9 +85,10 @@ def vincular_ou_gerar(db, casa, mes, padrao_id, conta_id=None):
         if any(possivelmente_duplicado(p, c) for c in existentes):
             raise ValueError('Há um lançamento com o mesmo nome neste mês. Vincule-o ao padrão.')
         conta_id = db.execute('''INSERT INTO conta(casa_id,tipo,descricao,categoria,pessoa,meio,vencimento,
-                                                   previsto,confirmado,variavel,pontual)
-                                 VALUES(?,?,?,?,?,?,?,?,NULL,0,0)''',
+                                                   previsto,confirmado,variavel,pontual,tipo_conta_id,programada)
+                                 VALUES(?,?,?,?,?,?,?,?,NULL,?,0,?,?)''',
                               (casa, p['tipo'], p['descricao'], p['categoria'], p['pessoa'], p['meio'],
-                               vencimento_do_mes(mes, p['dia']), p['valor'])).lastrowid
+                               vencimento_do_mes(mes, p['dia']), p['valor'], p['variavel'], p['tipo_conta_id'],
+                               1 if p['tipo'] == 'despesa' else None)).lastrowid
     db.execute('INSERT INTO padrao_lancamento(padrao_id,mes,conta_id) VALUES(?,?,?)', (padrao_id, mes, conta_id))
     return conta_id

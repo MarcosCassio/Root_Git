@@ -1,6 +1,7 @@
 from html import escape
 
 from financeiro import dinheiro
+from tipos_conta import grupo_despesa
 
 
 MESES = ('Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro')
@@ -11,6 +12,7 @@ def pagina(titulo, corpo, classe=''):
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>{escape(titulo)} | Orçamento Residencial</title><link rel="stylesheet" href="/estilo.css">
     <script src="/calendario.js" defer></script>
+    <script src="/tipos-conta.js" defer></script>
     </head><body class="{classe}"><main>{corpo}</main></body></html>'''
 
 
@@ -75,6 +77,30 @@ def campo_texto(nome, rotulo, exemplo, requerido=False):
             f'lang="pt-BR" spellcheck="true"{required}></label>')
 
 
+def seletor_tipos(tipos, natureza=None, selecionado=None):
+    grupos = []
+    for chave, rotulo in (('receita', 'Receitas'), ('despesa', 'Despesas')):
+        if natureza and natureza != chave:
+            continue
+        opcoes = ''.join(f'<option value="{t["id"]}" data-natureza="{chave}"{" selected" if t["id"] == selecionado else ""}>'
+                         f'{escape(t["nome"])}</option>' for t in tipos if t['natureza'] == chave)
+        grupos.append(f'<optgroup label="{rotulo}">{opcoes}</optgroup>')
+    return '<label>Tipo de conta<select name="tipo_conta" data-tipo-conta required><option value="">Selecione</option>' + ''.join(grupos) + '</select></label>'
+
+
+def campos_despesa(programada=1, variavel=0, pontual=0, padrao=False):
+    escolha_programada = ''
+    if not padrao:
+        opcoes = ''.join(f'<option value="{chave}"{" selected" if programada == indice else ""}>{rotulo}</option>'
+                         for indice, chave, rotulo in ((None, '', 'Selecione'), (1, '1', 'Programada'), (0, '0', 'Não programada')))
+        escolha_programada = f'<label>Programação da despesa<select name="programada" required>{opcoes}</select></label>'
+    valor = (f'<label>Valor da despesa<select name="variavel"><option value="0">Fixo</option>'
+             f'<option value="1"{" selected" if variavel else ""}>Variável</option></select></label>')
+    excluir_media = (f'<label class="check"><input type="checkbox" name="pontual" value="1"{" checked" if pontual else ""}>'
+                     'Excluir da média de variáveis</label>') if not padrao else ''
+    return f'<div class="campos-despesa" data-campos-despesa>{escolha_programada}{valor}{excluir_media}</div>'
+
+
 def valor(dados):
     return dinheiro(dados) if dados is not None else '—'
 
@@ -89,7 +115,7 @@ def cartao(label, total, detalhe='', destaque=False):
     return f'<article class="cartao{classe}"><span>{label}</span><strong>{dinheiro(total)}</strong><small>{detalhe}</small></article>'
 
 
-def painel(mes, d, anual, csrf, hoje, fechado, erro='', pessoas=(), pessoa=''):
+def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pessoa=''):
     ano, numero = mes.split('-')
     periodo = f'{MESES[int(numero)-1]} de {ano}'
     data_padrao = hoje if mes == hoje[:7] else mes + '-01'
@@ -110,8 +136,9 @@ def painel(mes, d, anual, csrf, hoje, fechado, erro='', pessoas=(), pessoa=''):
             nome = f'<a href="/conta/{c["id"]}"><b>{escape(c["descricao"])}</b></a>'
         if resto and c['pago']:
             estado += ' · parcial'
+        classificacao = f'{c["tipo"].capitalize()}<small>{grupo_despesa(c)}</small>' if c['tipo'] == 'despesa' else 'Receita'
         linhas.append((f'{nome}<small>{escape(c["categoria"])} · {escape(c["pessoa"])}</small>',
-                       data_br(c['vencimento']), c['tipo'].capitalize(), dinheiro(c['previsto']),
+                       data_br(c['vencimento']), classificacao, dinheiro(c['previsto']),
                        valor(c['confirmado']), dinheiro(c['pago']), f'{dinheiro(resto)}<small>{estado}</small>{acao}'))
     avisos = []
     for pendencia in d['revisar_padroes']:
@@ -149,32 +176,31 @@ def painel(mes, d, anual, csrf, hoje, fechado, erro='', pessoas=(), pessoa=''):
     <form class="linha" method="get">{campo_data('mes','Período',mes,True)}<button class="secundario">Ver mês</button></form></div>
     {alerta}<div class="cards">{cards}</div>
     <nav aria-label="Seções"><a href="#contas">Lançamentos</a><a href="/padroes?mes={mes}">Padrões mensais</a>
-    <a href="/historico?mes={mes}">Visão ampla</a><a href="#projecao">Projeção variável</a><a href="#ano">Visão anual</a></nav>
+    <a href="/tipos?mes={mes}">Tipos de conta</a><a href="/historico?mes={mes}">Visão ampla</a>
+    <a href="#projecao">Projeção variável</a><a href="#ano">Visão anual</a></nav>
     <section class="bloco" id="contas"><div class="titulo"><div><h2>Lançamentos</h2><p>Receitas e despesas por vencimento.</p></div>{botao_fechamento}</div>
     {revisao}{filtro}
     {tabela(('Lançamento','Vencimento','Tipo','Previsto','Confirmado','Realizado','Pendente'), linhas, 'Nenhum lançamento neste mês.')}
     <details><summary>Novo lançamento</summary><form class="grade" method="post" action="/conta">{ctx}
     {campo_texto('descricao','Descrição','Ex.: Conta de energia',True)}
-    <label>Tipo<select name="tipo"><option value="despesa">Despesa</option><option value="receita">Receita</option></select></label>
-    {campo_texto('categoria','Categoria','Ex.: Energia',True)}
+    {seletor_tipos(tipos)}
     {campo_data('vencimento','Vencimento',data_padrao)}
     {campo_valor('previsto','Valor previsto')}{campo_valor('confirmado','Valor confirmado',False)}
     {campo_texto('pessoa','Pessoa','Casa')}
     {campo_texto('meio','Conta, cartão ou meio de pagamento','Ex.: Cartão principal')}
     <label>Quantidade de meses<input type="number" name="repeticoes" min="1" max="120" value="1" required></label>
-    <label class="check"><input type="checkbox" name="variavel" value="1"> Despesa variável</label>
-    <label class="check"><input type="checkbox" name="pontual" value="1"> Gasto pontual fora da média</label>
+    {campos_despesa()}
     <div><button>Salvar lançamento</button></div></form></details></section>
     <section class="bloco" id="projecao"><h2>Projeção variável</h2><p>Meses completos usados na média · {base}</p>
     {tabela(('Categoria','Estimativa','Já comprometido','Reserva adicional'), previsoes, 'Adicione uma estimativa ou encerre meses com gastos variáveis registrados.')}
     <details><summary>Ajustar estimativa</summary><form class="grade" method="post" action="/estimativa">{ctx}
-    {campo_texto('categoria','Categoria','Ex.: Supermercado',True)}
+    {seletor_tipos(tipos, 'despesa')}
     {campo_valor('valor','Valor manual (vazio para voltar à média)',False)}<div><button>Salvar estimativa</button></div></form></details></section>
     <section class="bloco" id="ano"><h2>Visão anual · {ano}</h2>
     {tabela(('Mês','Receita prevista','Despesa prevista','Resultado em caixa','Resultado projetado'), anos, '')}</section>''')
 
 
-def detalhe(conta, pagamentos, csrf, hoje):
+def detalhe(conta, pagamentos, csrf, hoje, tipos):
     nome = escape(conta['descricao'])
     mes = conta['vencimento'][:7]
     ctx = contexto(mes, csrf) + f'<input type="hidden" name="conta" value="{conta["id"]}">'
@@ -186,9 +212,11 @@ def detalhe(conta, pagamentos, csrf, hoje):
                      cartao('Recebido' if recebido else 'Pago', efetivado),
                      cartao('A receber' if recebido else 'A pagar', max(0, total - efetivado), destaque=True)))
     registro = 'recebimento' if recebido else 'pagamento'
+    grupo = '' if recebido else f' · {grupo_despesa(conta)}'
+    campos = '' if recebido else campos_despesa(conta['programada'], conta['variavel'], conta['pontual'])
     return pagina(conta['descricao'], f'''<header>{marca()}<a href="/?mes={mes}">Voltar ao mês</a></header>
     <div class="hero"><div><p class="rotulo">{conta['tipo'].upper()}</p><h1>{nome}</h1>
-    <p>{escape(conta['categoria'])} · {escape(conta['pessoa'])} · {escape(conta['meio'])} · Vence em {data_br(conta['vencimento'])}</p></div></div>
+    <p>{escape(conta['categoria'])}{grupo} · {escape(conta['pessoa'])} · {escape(conta['meio'])} · Vence em {data_br(conta['vencimento'])}</p></div></div>
     <div class="cards">{cards}</div>
     <section class="bloco"><h2>Registrar {registro}</h2><form class="grade" method="post" action="/pagamento">{ctx}
     {campo_data('data','Data',hoje)}
@@ -196,4 +224,8 @@ def detalhe(conta, pagamentos, csrf, hoje):
     {tabela(('Data','Valor'), linhas, 'Nenhum movimento registrado.')}</section>
     <section class="bloco"><h2>Atualizar valor confirmado</h2><p>A previsão original continua disponível para comparação.</p>
     <form class="grade" method="post" action="/confirmado">{ctx}{campo_valor('valor','Valor confirmado')}
-    <div><button>Confirmar valor</button></div></form></section>''')
+    <div><button>Confirmar valor</button></div></form></section>
+    <section class="bloco"><h2>Classificação do lançamento</h2>
+    <form class="grade" method="post" action="/conta/classificar">{ctx}
+    {seletor_tipos(tipos, conta['tipo'], conta['tipo_conta_id'])}{campos}
+    <div><button>Salvar classificação</button></div></form></section>''')

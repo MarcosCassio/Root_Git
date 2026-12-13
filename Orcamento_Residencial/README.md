@@ -40,6 +40,12 @@ As previsões entram automaticamente no painel dos meses em aberto. Use **Abrir 
 
 Em **Visão ampla**, escolha uma janela móvel de 3, 6 ou 12 meses para comparar lançamentos ou consultar pagamentos e recebimentos pelo mês em que ocorreram. Os dados ficam organizados em colunas mensais, com links para os registros originais.
 
+## Tipos de conta
+
+O catálogo tem tipos de receita e despesa separados. Use **Tipos de conta** para cadastrar opções e selecione uma delas ao criar um lançamento, padrão mensal ou estimativa de despesa. Um padrão como “Salário líquido TJMA” pode usar o mesmo tipo “Salário líquido” que outro padrão de outra pessoa, com valores e vigências independentes.
+
+Para despesas, a programação e o comportamento do valor determinam o grupo exibido: **Fixa** ou **Variável** para gastos programados e **Não programada** para os demais. Gastos não programados entram no resultado do mês e ficam fora da média usada nas projeções. As categorias antigas são aproveitadas no catálogo. Quando a programação não consta no histórico, o grupo é **A revisar**. Para completar essa informação, abra o lançamento e use **Classificação do lançamento**.
+
 ## Importar o modelo Excel de 2023
 
 A importação usa `openpyxl` apenas para ler o arquivo. Instale a dependência caso ela ainda não esteja disponível:

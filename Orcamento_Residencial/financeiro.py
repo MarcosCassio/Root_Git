@@ -79,7 +79,7 @@ def resumo(db, casa, mes):
         previsto[c['tipo']] += c['previsto']
         valor = c['confirmado'] if c['confirmado'] is not None else c['previsto']
         pendente[c['tipo']] += max(0, valor - c['pago'])
-        if c['tipo'] == 'despesa' and c['variavel'] and not c['pontual']:
+        if c['tipo'] == 'despesa' and c['programada'] != 0 and c['variavel'] and not c['pontual']:
             variavel_comprometido[c['categoria']] += max(valor, c['pago'])
 
     meses = [r['mes'] for r in db.execute('''
@@ -89,7 +89,7 @@ def resumo(db, casa, mes):
     for r in db.execute('''
         SELECT substr(c.vencimento,1,7) mes,c.categoria,SUM(p.valor) valor
         FROM conta c JOIN pagamento p ON p.conta_id=c.id
-        WHERE c.casa_id=? AND c.tipo='despesa' AND c.variavel=1 AND c.pontual=0
+        WHERE c.casa_id=? AND c.tipo='despesa' AND c.programada IS NOT 0 AND c.variavel=1 AND c.pontual=0
         GROUP BY mes,c.categoria
     ''', (casa,)):
         if r['mes'] in meses:
