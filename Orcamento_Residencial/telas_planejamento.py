@@ -68,7 +68,7 @@ def lista_padroes(mes, padroes, csrf, tipos, erro=''):
     <form class="grade" action="/padrao" method="post">{contexto(mes, csrf)}
     {campo_texto('descricao','Descrição','Ex.: Salário líquido TJMA',True)}
     {seletor_tipos(tipos)}{campos_despesa(padrao=True)}
-    {campo_texto('pessoa','Pessoa','Casa')}{campo_texto('meio','Conta ou meio de pagamento','A definir')}
+    {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}{campo_texto('meio','Conta ou meio de pagamento','A definir')}
     <label>Dia esperado ou de vencimento<input name="dia" type="number" min="1" max="31" required></label>
     {campo_data('inicio','Primeiro mês',mes,True)}{campo_data('fim','Último mês, se houver','',True,False)}
     {campo_valor('valor','Valor mensal inicial')}<div><button>Salvar padrão</button></div></form></details></section>''')

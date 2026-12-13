@@ -2,7 +2,7 @@ from calendar import monthrange
 from datetime import date
 
 
-CICLOS_LANCAMENTO = {'unico': 'Único', 'mensal': 'Mensal', 'anual': 'Anual'}
+CICLOS_LANCAMENTO = {'unico': 'Não, só uma vez', 'mensal': 'Sim, todo mês', 'anual': 'Sim, todo ano'}
 
 
 def buscar(db, casa, padrao_id):
@@ -52,10 +52,10 @@ def vencimento_deslocado(inicio, meses):
 
 def vencimentos_da_serie(inicio, ciclo, limite=None):
     if ciclo not in CICLOS_LANCAMENTO:
-        raise ValueError('Selecione um ciclo válido para o lançamento.')
+        raise ValueError('Indique se o lançamento se repete todo mês, todo ano ou ocorre só uma vez.')
     if ciclo == 'unico':
         if limite:
-            raise ValueError('Escolha um ciclo mensal ou anual para usar a data-limite.')
+            raise ValueError('Para usar a data-limite, escolha repetir todo mês ou todo ano.')
         return [inicio.isoformat()]
     if limite is None:
         raise ValueError('Informe até que data deseja repetir o lançamento.')

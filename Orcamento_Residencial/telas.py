@@ -201,13 +201,13 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
     <details id="novo-lancamento"><summary>Novo lançamento</summary><form class="grade" method="post" action="/conta">{ctx}
     {campo_texto('descricao','Descrição','Ex.: Conta de energia',True)}
     {seletor_tipos(tipos)}
-    {campo_data('vencimento','Vencimento',data_padrao)}
-    {campo_valor('previsto','Valor previsto')}{campo_valor('confirmado','Valor confirmado',False)}
-    {campo_texto('pessoa','Pessoa','Casa')}
-    {campo_texto('meio','Conta, cartão ou meio de pagamento','Ex.: Cartão principal')}
-    <label>Ciclo do lançamento<select name="ciclo" data-ciclo-lancamento>{opcoes_ciclo}</select></label>
+    {campo_data('vencimento','Quando vence?',data_padrao)}
+    <label>Este lançamento se repete?<select name="ciclo" data-ciclo-lancamento>{opcoes_ciclo}</select></label>
     <div data-limite-ciclo>{campo_data('limite','Repetir até','',requerido=False)}
-    <small>Inclui os vencimentos que caírem até essa data.</small></div>
+    <small>O app usa o dia do primeiro vencimento e cria as repetições até esta data, inclusive.</small></div>
+    {campo_valor('previsto','Valor previsto')}{campo_valor('confirmado','Valor confirmado',False)}
+    {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}
+    {campo_texto('meio','Conta, cartão ou meio de pagamento','Ex.: Cartão principal')}
     {campos_despesa()}
     <div><button>Salvar lançamento</button></div></form></details></section>
     <section class="bloco" id="projecao"><h2>Projeção variável</h2><p>Meses completos usados na média · {base}</p>
