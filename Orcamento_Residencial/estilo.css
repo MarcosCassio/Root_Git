@@ -36,6 +36,8 @@ details{margin-top:1rem;border-top:1px solid var(--linha);padding-top:.8rem}summ
 .aviso ul{margin:.4rem 0;padding-left:1.35rem}
 .recortes{padding-left:2rem}
 .link-acao{display:inline-flex;align-items:center;min-height:2.5rem;padding:.45rem .7rem;border:1px solid var(--linha);border-radius:.55rem;background:white;font-weight:700}
+.formulario-lancamento{border-block:1px solid var(--linha);padding:1rem 0;margin:.75rem 0 1rem}
+.formulario-lancamento h3{margin:0}
 .estorno{display:grid;gap:.5rem;white-space:normal;min-width:12rem;max-width:22rem}
 .tabela form{margin-top:.35rem}
 .historico main{width:min(1520px,calc(100% - 2rem))}

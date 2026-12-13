@@ -52,15 +52,25 @@ class OrcamentoTest(unittest.TestCase):
         painel = solicitar('/?mes=04%2F2020')[1]
         self.assertIn('Visão anual', painel)
         self.assertIn('value="04/2020"', painel)
-        self.assertIn('value="01/04/2020"', painel)
-        self.assertIn('lang="pt-BR" spellcheck="true"', painel)
         self.assertIn('data-calendario="month"', painel)
-        self.assertIn('aria-label="Abrir calendário"', painel)
-        self.assertIn('Este lançamento se repete?', painel)
-        self.assertIn('Não, só uma vez', painel)
-        self.assertIn('A quem se refere? (opcional)', painel)
-        self.assertIn('Repetir até', painel)
+        self.assertIn('Prever receita', painel)
+        self.assertIn('Cadastrar despesa', painel)
         self.assertNotIn('Quantidade de meses', painel)
+        receita_form = solicitar('/?mes=2020-04&novo=receita')[1]
+        despesa_form = solicitar('/?mes=2020-04&novo=despesa')[1]
+        self.assertIn('value="01/04/2020"', receita_form)
+        self.assertIn('lang="pt-BR" spellcheck="true"', receita_form)
+        self.assertIn('aria-label="Abrir calendário"', receita_form)
+        self.assertIn('Este lançamento se repete?', receita_form)
+        self.assertIn('A quem se refere? (opcional)', receita_form)
+        self.assertIn('Repetir até', receita_form)
+        self.assertIn('Quando espera receber?', receita_form)
+        self.assertNotIn('Quando vence?', receita_form)
+        self.assertNotIn('Programação da despesa', receita_form)
+        self.assertNotIn('<optgroup label="Receitas">', despesa_form)
+        self.assertIn('Quando vence?', despesa_form)
+        self.assertIn('Valor cobrado, se já souber', despesa_form)
+        self.assertIn('Programação da despesa', despesa_form)
         self.assertEqual(solicitar('/calendario.js')[0].getheader('Content-Type'), 'text/javascript; charset=utf-8')
         self.assertEqual(solicitar('/estilo.css')[0].status, 200)
         csrf = re.search(r'name="csrf" value="(\w+)"', painel)[1]
@@ -79,7 +89,9 @@ class OrcamentoTest(unittest.TestCase):
             alimento = db.execute("SELECT id FROM tipo_conta WHERE nome='Alimento'").fetchone()[0]
             salario = db.execute("SELECT id FROM tipo_conta WHERE nome='Salário líquido'").fetchone()[0]
         self.assertEqual(solicitar('/tipo-conta', dict(csrf=csrf, natureza='despesa', nome=' ALIMENTO '))[0].status, 400)
-        self.assertIn('data-tipo-conta', painel)
+        resposta_incompativel, erro = solicitar('/conta', dict(csrf=csrf, conta='', mes='2020-04', natureza='receita', tipo_conta=alimento))
+        self.assertEqual(resposta_incompativel.status, 400)
+        self.assertIn('Quando espera receber?', erro)
         for mes, gasto in (('2020-01', '100'), ('2020-02', '200'), ('2020-03', '300')):
             conta = postar('/conta', mes, tipo_conta=alimento, descricao='Mercado',
                            vencimento=mes + '-05', previsto=gasto, variavel=1).split('/')[-1]
@@ -119,8 +131,9 @@ class OrcamentoTest(unittest.TestCase):
         self.assertIn('R$ 2.300,00', historico)
         self.assertIn('R$ 2.000,00', historico)
 
-        existente = postar('/conta', '2020-05', tipo_conta=salario, descricao='Salário líquido',
+        existente = postar('/conta', '2020-05', tipo_conta=salario, natureza='receita', descricao='Salário líquido',
                             pessoa='Casa', vencimento='29/05/2020', previsto='2150')
+        self.assertIn('Recebimento esperado em 29/05/2020', solicitar(existente)[1])
         self.assertIn('Padrões para vincular', solicitar('/?mes=2020-05')[1])
         self.assertEqual(postar('/padrao/usar', '2020-05', padrao=padrao, conta=existente.split('/')[-1]), existente)
         postar('/pagamento', '2020-05', conta=existente.split('/')[-1], data='01/06/2020', valor='2150')

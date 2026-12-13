@@ -69,7 +69,7 @@ def lista_padroes(mes, padroes, csrf, tipos, erro=''):
     {campo_texto('descricao','Descrição','Ex.: Salário líquido TJMA',True)}
     {seletor_tipos(tipos)}{campos_despesa(padrao=True)}
     {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}{campo_texto('meio','Conta ou meio de pagamento','A definir')}
-    <label>Dia esperado ou de vencimento<input name="dia" type="number" min="1" max="31" required></label>
+    <label><span data-dia-padrao>Dia do mês</span><input name="dia" type="number" min="1" max="31" required></label>
     {campo_data('inicio','Primeiro mês',mes,True)}{campo_data('fim','Último mês, se houver','',True,False)}
     {campo_valor('valor','Valor mensal inicial')}<div><button>Salvar padrão</button></div></form></details></section>''')
 
@@ -79,6 +79,7 @@ def detalhe_padrao(mes, p, versoes, lancamentos, vinculo, csrf, erro=''):
     alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
     ativa = p['inicio'] <= mes <= (p['fim'] or '9999-12')
     vigente = next((v['id'] for v in versoes if v['vigencia'] <= mes), None) if ativa else None
+    dia = 'Recebimento esperado no dia' if p['tipo'] == 'receita' else 'Vence no dia'
     linhas = [(data_br(v['vigencia']), dinheiro(v['valor']), 'Vigente no mês consultado' if v['id'] == vigente else '') for v in versoes]
     vincular = f'<p>Nenhum lançamento do mesmo tipo disponível para vínculo em {data_br(mes)}.</p>'
     if not ativa:
@@ -92,7 +93,7 @@ def detalhe_padrao(mes, p, versoes, lancamentos, vinculo, csrf, erro=''):
     if vinculo:
         vincular = f'<p>Este mês já está associado a um <a href="/conta/{vinculo["conta_id"]}">lançamento</a>.</p>'
     return pagina(p['descricao'], f'''{topo(mes)}
-    <div class="hero"><div><h1>{escape(p['descricao'])}</h1><p>{p['tipo'].capitalize()} · {escape(p['pessoa'])} · {escape(p['categoria'])} · Dia {p['dia']}</p></div>
+    <div class="hero"><div><h1>{escape(p['descricao'])}</h1><p>{p['tipo'].capitalize()} · {escape(p['pessoa'])} · {escape(p['categoria'])} · {dia} {p['dia']}</p></div>
     <form class="linha" method="get">{campo_data('mes','Período',mes,True)}<button class="secundario">Ver mês</button></form></div>
     {alerta}<section class="bloco"><h2>Histórico de valores</h2><p>O último valor válido a partir da vigência entra nas projeções.</p>
     {tabela(('Vigência a partir de','Valor mensal','Aplicação'), linhas, 'Nenhum reajuste registrado.')}
@@ -144,7 +145,7 @@ def visao_ampla(meses, grupos, tamanho, modo, revisar):
         linhas.append((nome, *(celula_historico(grupo['meses'].get(m, ()), m, modo) for m in meses)))
     opcoes = ''.join(f'<option value="{n}"{" selected" if tamanho == n else ""}>{n} meses</option>' for n in (3, 6, 12))
     visoes = ''.join(f'<option value="{chave}"{" selected" if modo == chave else ""}>{r}</option>'
-                    for chave, r in (('lancamentos','Lançamentos por vencimento'), ('caixa','Movimentações por data')))
+                    for chave, r in (('lancamentos','Lançamentos por data prevista'), ('caixa','Movimentações por data')))
     controles = []
     for delta, rotulo in ((-1, 'Recuar um mês'), (1, 'Avançar um mês')):
         try:
@@ -153,7 +154,7 @@ def visao_ampla(meses, grupos, tamanho, modo, revisar):
         except ValueError:
             continue
         controles.append(f'<a href="/historico?mes={alvo}&amp;janela={tamanho}&amp;modo={modo}">{rotulo}</a>')
-    nota = ('Cada célula mostra os lançamentos do mês de vencimento e as baixas registradas até o fim do mês.' if modo == 'lancamentos'
+    nota = ('As receitas aparecem no mês esperado e as despesas, no mês do vencimento. As baixas são consideradas até o fim de cada mês.' if modo == 'lancamentos'
             else 'Cada célula mostra cada pagamento ou recebimento no mês em que ocorreu.')
     if revisar:
         nota += ' Possíveis duplicidades permanecem sinalizadas no painel mensal.'

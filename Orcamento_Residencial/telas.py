@@ -117,7 +117,34 @@ def cartao(label, total, detalhe='', destaque=False):
     return f'<article class="cartao{classe}"><span>{label}</span><strong>{dinheiro(total)}</strong><small>{detalhe}</small></article>'
 
 
-def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pessoa=''):
+def formulario_lancamento(natureza, mes, data_padrao, tipos, csrf):
+    entrada = natureza == 'receita'
+    titulo = 'Previsão de receita' if entrada else 'Cadastro de despesa'
+    nota = ('Informe o que espera receber. Depois de salvar, registre o recebimento quando o dinheiro entrar.' if entrada
+            else 'Informe o que espera pagar. Se já tiver a fatura, informe também o valor cobrado.')
+    data = 'Quando espera receber?' if entrada else 'Quando vence?'
+    rotulo_valor = 'Valor esperado da entrada' if entrada else 'Valor previsto da despesa'
+    rotulo_meio = 'Em qual conta espera receber? (opcional)' if entrada else 'Conta, cartão ou meio de pagamento'
+    opcoes = ''.join(f'<option value="{chave}">{rotulo}</option>' for chave, rotulo in CICLOS_LANCAMENTO.items())
+    confirmado = '' if entrada else campo_valor('confirmado','Valor cobrado, se já souber',False)
+    campos = '' if entrada else campos_despesa()
+    botao = 'Salvar previsão' if entrada else 'Salvar despesa'
+    return f'''<section class="formulario-lancamento"><h3>{titulo}</h3><p>{nota}</p>
+    <form class="grade" method="post" action="/conta">{contexto(mes, csrf)}
+    <input type="hidden" name="natureza" value="{natureza}">
+    {campo_texto('descricao','Descrição','Ex.: Salário líquido' if entrada else 'Ex.: Conta de energia',True)}
+    {seletor_tipos(tipos,natureza)}
+    {campo_data('vencimento',data,data_padrao)}
+    <label>Este lançamento se repete?<select name="ciclo" data-ciclo-lancamento>{opcoes}</select></label>
+    <div data-limite-ciclo>{campo_data('limite','Repetir até','',requerido=False)}
+    <small>O app repete o dia escolhido até esta data, inclusive.</small></div>
+    {campo_valor('previsto',rotulo_valor)}{confirmado}
+    {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}
+    {campo_texto('meio',rotulo_meio,'Ex.: Conta principal')}{campos}
+    <div><button>{botao}</button></div></form></section>'''
+
+
+def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pessoa='', novo=''):
     ano, numero = mes.split('-')
     periodo = f'{MESES[int(numero)-1]} de {ano}'
     data_padrao = hoje if mes == hoje[:7] else mes + '-01'
@@ -127,7 +154,11 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
     for c in d['contas']:
         resto = falta_liquidar(c)
         pendencia = dinheiro(resto)
-        estado = ('Em atraso' if c['vencimento'] < d['corte'] else 'Em aberto') if resto else 'Quitado'
+        entrada = c['tipo'] == 'receita'
+        if entrada:
+            estado = ('Recebimento pendente' if c['vencimento'] < d['corte'] else 'A receber') if resto else 'Recebido'
+        else:
+            estado = ('Em atraso' if c['vencimento'] < d['corte'] else 'Em aberto') if resto else 'Quitado'
         if c['situacao'] == 'sem_pendencia':
             estado, pendencia = 'Sem pendência', '—'
         elif c['situacao'] == 'a_conciliar' and resto:
@@ -184,7 +215,7 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
         recortes += (f'<li>{dinheiro(d["incerto"])} de faturas <a href="/conciliacao?mes={mes}">a conciliar</a> '
                      'fora das pendências projetadas.</li>')
     recortes = f'<ul class="aviso recortes">{recortes}</ul>' if recortes else ''
-    opcoes_ciclo = ''.join(f'<option value="{chave}">{rotulo}</option>' for chave, rotulo in CICLOS_LANCAMENTO.items())
+    formulario = formulario_lancamento(novo, mes, data_padrao, tipos, csrf) if novo in ('receita','despesa') else ''
     return pagina(periodo, f'''<header>{marca()}<form method="post" action="/sair">{ctx}<button class="secundario">Sair</button></form></header>
     <div class="hero"><div><p class="rotulo">VISÃO MENSAL</p><h1>{periodo}</h1></div>
     <form class="linha" method="get">{campo_data('mes','Período',mes,True)}<button class="secundario">Ver mês</button></form></div>
@@ -192,24 +223,14 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, erro='', pessoas=(), pesso
     <nav aria-label="Seções"><a href="#contas">Lançamentos</a><a href="/padroes?mes={mes}">Padrões mensais</a>
     <a href="/tipos?mes={mes}">Tipos de conta</a><a href="/historico?mes={mes}">Visão ampla</a>
     <a href="#projecao">Projeção variável</a><a href="#ano">Visão anual</a></nav>
-    <section class="bloco" id="contas"><div class="titulo"><div><h2>Lançamentos</h2>
-    <p>Compromissos por vencimento. Baixas até {data_br(d['corte'])}.</p></div>
-    <div class="linha"><a class="link-acao" href="#novo-lancamento">Novo lançamento</a>
+    <section class="bloco" id="contas"><div class="titulo" id="novo-lancamento"><div><h2>Lançamentos</h2>
+    <p>Receitas pela data esperada. Despesas pelo vencimento. Baixas até {data_br(d['corte'])}.</p></div>
+    <div class="linha"><a class="link-acao" href="/?mes={mes}&amp;novo=receita#novo-lancamento">Prever receita</a>
+    <a class="link-acao" href="/?mes={mes}&amp;novo=despesa#novo-lancamento">Cadastrar despesa</a>
     <a class="link-acao" href="/conciliacao?mes={mes}">A conciliar</a>{botao_fechamento}</div></div>
+    {formulario}
     {revisao}{filtro}
-    {tabela(('Lançamento','Vencimento','Tipo','Previsto','Confirmado','Realizado','Pendente'), linhas, 'Nenhum lançamento neste mês.')}
-    <details id="novo-lancamento"><summary>Novo lançamento</summary><form class="grade" method="post" action="/conta">{ctx}
-    {campo_texto('descricao','Descrição','Ex.: Conta de energia',True)}
-    {seletor_tipos(tipos)}
-    {campo_data('vencimento','Quando vence?',data_padrao)}
-    <label>Este lançamento se repete?<select name="ciclo" data-ciclo-lancamento>{opcoes_ciclo}</select></label>
-    <div data-limite-ciclo>{campo_data('limite','Repetir até','',requerido=False)}
-    <small>O app usa o dia do primeiro vencimento e cria as repetições até esta data, inclusive.</small></div>
-    {campo_valor('previsto','Valor previsto')}{campo_valor('confirmado','Valor confirmado',False)}
-    {campo_texto('pessoa','A quem se refere? (opcional)','Casa se ficar em branco')}
-    {campo_texto('meio','Conta, cartão ou meio de pagamento','Ex.: Cartão principal')}
-    {campos_despesa()}
-    <div><button>Salvar lançamento</button></div></form></details></section>
+    {tabela(('Lançamento','Data prevista','Tipo','Previsto','Confirmado','Realizado','Pendente'), linhas, 'Nenhum lançamento neste mês.')}</section>
     <section class="bloco" id="projecao"><h2>Projeção variável</h2><p>Meses completos usados na média · {base}</p>
     {tabela(('Categoria','Estimativa','Já comprometido','Reserva adicional'), previsoes, 'Adicione uma estimativa ou encerre meses com gastos variáveis registrados.')}
     <details><summary>Ajustar estimativa</summary><form class="grade" method="post" action="/estimativa">{ctx}
@@ -248,6 +269,7 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, erro='', 
                      cartao('Recebido' if recebido else 'Pago', efetivado),
                      cartao(titulo_pendencia, pendente, destaque=True)))
     registro = 'recebimento' if recebido else 'pagamento'
+    data_esperada = 'Recebimento esperado em' if recebido else 'Vence em'
     grupo = '' if recebido else f' · {grupo_despesa(conta)}'
     campos = '' if recebido else campos_despesa(conta['programada'], conta['variavel'], conta['pontual'])
     alerta = f'<p role="alert" class="erro">{escape(erro)}</p>' if erro else ''
@@ -266,7 +288,7 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, erro='', 
     return pagina(conta['descricao'], f'''<header>{marca()}<nav aria-label="Orçamento">
     <a href="/?mes={mes}">Voltar ao mês</a><a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>
     <div class="hero"><div><p class="rotulo">{conta['tipo'].upper()}</p><h1>{nome}</h1>
-    <p>{escape(conta['categoria'])}{grupo} · {escape(conta['pessoa'])} · {escape(conta['meio'])} · Vence em {data_br(conta['vencimento'])}</p></div></div>
+    <p>{escape(conta['categoria'])}{grupo} · {escape(conta['pessoa'])} · {escape(conta['meio'])} · {data_esperada} {data_br(conta['vencimento'])}</p></div></div>
     {alerta}<div class="cards">{cards}</div>
     <section class="bloco" id="baixas"><h2>Registrar {registro}</h2><form class="grade" method="post" action="/pagamento">{ctx}
     <input type="hidden" name="operacao" value="{operacao}">{campo_data('data','Data',hoje,digitada=entrada.get('data'))}

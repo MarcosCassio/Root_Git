@@ -107,7 +107,8 @@ class Aplicacao(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self.responder(self.pagina(db, casa, hoje()[:7], str(exc)), 400)
             if url.path == '/':
-                return self.responder(self.pagina(db, casa, mes, pessoa=filtros.get('pessoa', [''])[0]))
+                return self.responder(self.pagina(db, casa, mes, pessoa=filtros.get('pessoa', [''])[0],
+                                                  novo=filtros.get('novo', [''])[0]))
             if url.path == '/padroes':
                 return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), listar_tipos(db, casa)))
             if url.path == '/tipos':
@@ -142,7 +143,7 @@ class Aplicacao(BaseHTTPRequestHandler):
                              (padrao['id'], mes)).fetchone()
         return detalhe_padrao(mes, padrao, reajustes(db, padrao['id']), lancamentos, vinculo, self.csrf(), erro)
 
-    def pagina(self, db, casa, mes, erro='', pessoa=''):
+    def pagina(self, db, casa, mes, erro='', pessoa='', novo=''):
         referencia = hoje()
         dados = resumo(db, casa, mes, referencia)
         fechado = db.execute('SELECT 1 FROM mes_encerrado WHERE casa_id=? AND mes=?', (casa, mes)).fetchone()
@@ -150,7 +151,7 @@ class Aplicacao(BaseHTTPRequestHandler):
         pessoas = sorted({c['pessoa'] for c in dados['contas']}, key=str.casefold)
         if pessoa in pessoas:
             dados['contas'] = [c for c in dados['contas'] if c['pessoa'] == pessoa]
-        return painel(mes, dados, anual, self.csrf(), referencia, bool(fechado), listar_tipos(db, casa), erro, pessoas, pessoa)
+        return painel(mes, dados, anual, self.csrf(), referencia, bool(fechado), listar_tipos(db, casa), erro, pessoas, pessoa, novo)
 
     def pagina_conta(self, db, casa, conta, erro='', form=None):
         historico = historico_conciliacao(db, conta['id'])
@@ -218,7 +219,7 @@ class Aplicacao(BaseHTTPRequestHandler):
                     c = buscar_lancamento(db, casa, form.get('conta'))
                     if c:
                         return self.responder(self.pagina_conta(db, casa, c, mensagem, form if rota == '/pagamento' else None), 400)
-                return self.responder(self.pagina(db, casa, mes, mensagem), 400)
+                return self.responder(self.pagina(db, casa, mes, mensagem, novo=form.get('natureza', '') if rota == '/conta' else ''), 400)
             return self.redirecionar(destino)
 
     def gravar(self, db, casa, mes, rota, f):
@@ -269,7 +270,7 @@ class Aplicacao(BaseHTTPRequestHandler):
                 db.execute('UPDATE padrao SET fim=? WHERE id=? AND casa_id=?', (fim, padrao_id, casa))
             return f'/padrao/{padrao_id}?mes={mes}'
         if rota == '/conta':
-            classe = buscar_tipo(db, casa, f.get('tipo_conta'))
+            classe = buscar_tipo(db, casa, f.get('tipo_conta'), f.get('natureza') or None)
             tipo = classe['natureza']
             vencimento = date.fromisoformat(data_valida(f['vencimento']))
             if 'ciclo' not in f and f.get('repeticoes'):

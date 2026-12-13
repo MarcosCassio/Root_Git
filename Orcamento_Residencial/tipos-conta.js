@@ -1,11 +1,18 @@
 for (const seletor of document.querySelectorAll('[data-tipo-conta]')) {
     const campos = seletor.form?.querySelector('[data-campos-despesa]');
-    if (!campos) continue;
+    const dia = seletor.form?.querySelector('[data-dia-padrao]');
+    if (!campos && !dia) continue;
 
     function atualizar() {
-        const despesa = seletor.selectedOptions[0]?.dataset.natureza === 'despesa';
-        campos.hidden = !despesa;
-        for (const campo of campos.querySelectorAll('select, input')) campo.disabled = !despesa;
+        const natureza = seletor.selectedOptions[0]?.dataset.natureza;
+        if (dia) {
+            const rotulos = {receita: 'Dia esperado do recebimento', despesa: 'Dia do vencimento'};
+            dia.textContent = rotulos[natureza] || 'Dia do mês';
+        }
+        if (campos) {
+            campos.hidden = natureza !== 'despesa';
+            for (const campo of campos.querySelectorAll('select, input')) campo.disabled = campos.hidden;
+        }
     }
 
     seletor.addEventListener('change', atualizar);
@@ -26,8 +33,3 @@ for (const seletor of document.querySelectorAll('[data-ciclo-lancamento]')) {
     seletor.addEventListener('change', atualizarLimite);
     atualizarLimite();
 }
-
-const novoLancamento = document.getElementById('novo-lancamento');
-document.querySelector('a[href="#novo-lancamento"]')?.addEventListener('click', () => {
-    if (novoLancamento) novoLancamento.open = true;
-});
