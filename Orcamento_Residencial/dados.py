@@ -70,6 +70,20 @@ CREATE TABLE IF NOT EXISTS transferencia (
     CHECK((estornada_em IS NULL AND motivo_estorno IS NULL) OR (estornada_em IS NOT NULL AND motivo_estorno IS NOT NULL)),
     UNIQUE(casa_id,operacao)
 );
+CREATE TABLE IF NOT EXISTS revisao_lancamento (
+    id INTEGER PRIMARY KEY, conta_id INTEGER NOT NULL REFERENCES conta(id),
+    evento TEXT NOT NULL CHECK(evento IN ('edicao','cancelamento','restauracao')),
+    registrado_em TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    motivo TEXT NOT NULL, antes TEXT NOT NULL, depois TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contralancamento (
+    conta_id INTEGER PRIMARY KEY REFERENCES conta(id), original_id INTEGER NOT NULL REFERENCES conta(id),
+    operacao TEXT NOT NULL, CHECK(conta_id<>original_id), UNIQUE(original_id,operacao)
+);
+CREATE TABLE IF NOT EXISTS correcao_baixa (
+    original_id INTEGER PRIMARY KEY REFERENCES pagamento(id), substituta_id INTEGER NOT NULL UNIQUE REFERENCES pagamento(id),
+    CHECK(original_id<>substituta_id)
+);
 CREATE VIEW IF NOT EXISTS pagamento_ativo AS
     SELECT p.* FROM pagamento p WHERE NOT EXISTS (
         SELECT 1 FROM estorno_pagamento e WHERE e.pagamento_id=p.id
@@ -192,6 +206,25 @@ def migrar_saldos(db):
     db.execute('PRAGMA user_version=4')
 
 
+def migrar_revisoes(db):
+    if db.execute('PRAGMA user_version').fetchone()[0] >= 5:
+        return
+    db.execute('ALTER TABLE conta ADD COLUMN cancelada_em TEXT')
+    db.execute('ALTER TABLE conta_financeira ADD COLUMN arquivada_em TEXT')
+    db.execute('CREATE INDEX revisao_lancamento_conta ON revisao_lancamento(conta_id,id DESC)')
+    db.execute('''CREATE TRIGGER impedir_baixa_cancelada BEFORE INSERT ON pagamento
+                  WHEN EXISTS(SELECT 1 FROM conta WHERE id=NEW.conta_id AND cancelada_em IS NOT NULL)
+                  BEGIN SELECT RAISE(ABORT,'Lançamento cancelado'); END''')
+    db.execute('''CREATE TRIGGER impedir_cancelar_com_baixa BEFORE UPDATE OF cancelada_em ON conta
+                  WHEN NEW.cancelada_em IS NOT NULL AND EXISTS(SELECT 1 FROM pagamento_ativo WHERE conta_id=NEW.id)
+                  BEGIN SELECT RAISE(ABORT,'Lançamento com baixa ativa'); END''')
+    db.execute('''CREATE TRIGGER validar_contralancamento BEFORE INSERT ON contralancamento
+                  WHEN NOT EXISTS(SELECT 1 FROM conta a JOIN conta b ON a.casa_id=b.casa_id
+                                  WHERE a.id=NEW.original_id AND b.id=NEW.conta_id AND a.tipo<>b.tipo)
+                  BEGIN SELECT RAISE(ABORT,'Contralançamento incompatível'); END''')
+    db.execute('PRAGMA user_version=5')
+
+
 def primeiro_acesso(db, senha):
     sal = secrets.token_bytes(16)
     segredo = derivar(senha, sal)
@@ -212,6 +245,7 @@ def preparar(arquivo, senha=None):
         migrar_conciliacao(db)
         migrar_contas_financeiras(db)
         migrar_saldos(db)
+        migrar_revisoes(db)
         if senha is None:
             return acesso_configurado(db)
         if len(senha) < 12:

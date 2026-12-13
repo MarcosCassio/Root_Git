@@ -14,7 +14,8 @@ def pagina_contas_financeiras(mes, contas, transferencias, sem_conta, hoje, csrf
     conhecidas = [c for c in contas if c['saldo'] is not None]
     resumo_contas = cartao('Total das contas com saldo inicial', sum(c['saldo'] for c in conhecidas),
                            f'{len(conhecidas)} de {len(contas)} contas com saldo inicial', True) if conhecidas else ''
-    linhas = [(f'<a href="/conta-financeira/{c["id"]}?mes={mes}"><strong>{escape(c["nome"])}</strong></a>',
+    linhas = [(f'<a href="/conta-financeira/{c["id"]}?mes={mes}"><strong>{escape(c["nome"])}</strong></a>'
+               + ('<small>Arquivada</small>' if c['arquivada_em'] else ''),
                data_br(c['data_inicial']) if c['data_inicial'] else 'A configurar', valor(c['saldo'])) for c in contas]
     linhas_transferencias = []
     for t in transferencias:
@@ -25,8 +26,8 @@ def pagina_contas_financeiras(mes, contas, transferencias, sem_conta, hoje, csrf
             <input type="hidden" name="transferencia" value="{t['id']}"><label>Motivo<input name="motivo" required maxlength="300"></label>
             <button>Confirmar estorno</button></form></details>'''
         linhas_transferencias.append((data_br(t['data']), escape(t['origem']), escape(t['destino']), dinheiro(t['valor']), escape(t['descricao']), acao))
-    form_transferencia = '<p>Cadastre duas contas para registrar uma transferência.</p>'
-    if len(contas) >= 2:
+    form_transferencia = '<p>É preciso ter duas contas ativas para registrar uma transferência.</p>'
+    if sum(not c['arquivada_em'] for c in contas) >= 2:
         form_transferencia = f'''<form class="grade" method="post" action="/transferencia">{ctx}
         <input type="hidden" name="operacao" value="{operacao}">
         {seletor_conta_financeira(contas,mes,'Conta de origem',nome='origem',obrigatoria=True,link=False)}
@@ -68,6 +69,14 @@ def pagina_extrato(mes, conta, movimentos, hoje, csrf, erro=''):
         entra_no_saldo = '—' if not conta['data_inicial'] else ('Sim' if m['data'] >= conta['data_inicial'] else 'Anterior ao saldo inicial')
         linhas.append((data_br(m['data']), descricao, dinheiro(m['valor']), entra_no_saldo))
     resultado = cartao('Saldo calculado', conta['saldo'], f'Até {data_br(hoje)}', True) if conta['saldo'] is not None else ''
+    arquivada = conta['arquivada_em']
+    acao = 'Reativar conta' if arquivada else 'Arquivar conta'
+    efeito = (f'Arquivada em {data_br(arquivada)}. Ao reativar, a conta volta às listas de seleção.' if arquivada
+              else 'A conta deixa de aparecer nas novas movimentações. O saldo e o extrato ficam disponíveis nesta página.')
+    arquivo = f'''<section class="bloco"><details><summary>{acao}</summary><p>{efeito}</p>
+    <form method="post" action="/conta-financeira/arquivar">{ctx}
+    <input type="hidden" name="conta_financeira" value="{conta['id']}">
+    <input type="hidden" name="restaurar" value="{int(bool(arquivada))}"><button>{acao}</button></form></details></section>'''
     return pagina(conta['nome'], f'''{topo(mes)}<div class="hero"><div><h1>{escape(conta['nome'])}</h1><p>Extrato das baixas e transferências vinculadas.</p></div></div>
     {alerta_erro(erro)}{resultado}<section class="bloco"><h2>Saldo inicial</h2>
     <p>Informe o valor que a conta tinha no início do dia escolhido. As movimentações desse dia em diante entram no cálculo. Pode ser zero ou negativo.</p>
@@ -76,7 +85,7 @@ def pagina_extrato(mes, conta, movimentos, hoje, csrf, erro=''):
     {campo_data('data','Data do saldo inicial',conta['data_inicial'] or hoje)}
     {campo_valor('valor','Valor no início do dia',inicial=inicial,permitir_negativo=True)}<div><button>Salvar saldo inicial</button></div></form></section>
     <section class="bloco"><h2>Extrato · últimos 100 movimentos</h2>
-    {tabela(('Data','Descrição','Valor','Considerado no saldo'),linhas,'Nenhum movimento vinculado a esta conta.')}</section>''')
+    {tabela(('Data','Descrição','Valor','Considerado no saldo'),linhas,'Nenhum movimento vinculado a esta conta.')}</section>{arquivo}''')
 
 
 def grafico_de_linhas(chave, titulo, series):

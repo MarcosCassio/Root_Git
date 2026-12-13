@@ -9,14 +9,15 @@ from threading import Thread
 import unittest
 from urllib.parse import urlencode
 
-from app import servidor
+from app import Aplicacao, servidor
 from dados import SCHEMA, conectar, preparar
-from conciliacao import fila, registrar_conciliacao
+from conciliacao import fila, movimentos, registrar_baixa, registrar_conciliacao
 from contas_financeiras import cadastrar_conta_financeira
 from financeiro import data_valida, mes_valido, resumo
 from graficos import serie_do_ano
 from importar_planilha import salvar
 from padroes import vencimentos_da_serie
+from revisoes import corrigir_baixa, devolver, estornar_com_revisao, limite_devolucao, mudar_cancelamento
 from saldos import baixas_sem_conta, saldos_em
 
 
@@ -184,8 +185,97 @@ class OrcamentoTest(unittest.TestCase):
             baixa = db.execute('SELECT id FROM pagamento WHERE conta_id=?', (conta,)).fetchone()[0]
         postar('/pagamento/estornar', conta=conta, pagamento=baixa, motivo='Baixa incorreta')
         self.assertIn('Baixa incorreta', solicitar(f'/conta/{conta}')[1])
+
+        revisao = f'/revisar-lancamento?conta={conta}'
+        self.assertIn('Editar lançamento', solicitar(revisao)[1])
+        postar('/conta/editar', conta=conta, tipo_conta=alimento, descricao='Mercado revisto', motivo='Ajuste da previsão',
+               vencimento='30/04/2020', previsto='110')
+        self.assertIn('Mercado revisto', solicitar('/?mes=2020-04')[1])
+        postar('/conta/cancelar', conta=conta, motivo='Previsão duplicada')
+        self.assertNotIn('Mercado revisto', solicitar('/?mes=2020-04')[1])
+        self.assertIn('Mercado revisto', solicitar('/cancelados?mes=2020-04')[1])
+        html = solicitar(revisao)[1]
+        for registro in ('Ajuste da previsão', 'Previsão duplicada', 'Baixa incorreta', 'Restaurar lançamento'):
+            self.assertIn(registro, html)
+        postar('/conta/restaurar', conta=conta, motivo='Previsão válida')
+        self.assertIn('Mercado revisto', solicitar('/?mes=2020-04')[1])
+        self.assertNotIn('Mercado revisto', solicitar('/cancelados?mes=2020-04')[1])
+        postar('/conta/cancelar', '2020-06', conta=gerado.split('/')[-1], motivo='Pular ocorrência')
+        with conectar(self.banco) as db:
+            self.assertEqual(resumo(db, 1, '2020-06')['previsto']['receita'], 0)
+
+        postar('/conta-financeira/arquivar', conta_financeira=financeira)
+        html = solicitar(posicao)[1]
+        self.assertIn('Reativar conta', html)
+        self.assertIn('R$ 3.050,00', html)
+        self.assertNotIn('Conta de teste', solicitar('/?mes=2020-04&novo=receita')[1])
+        postar('/conta-financeira/arquivar', conta_financeira=financeira, restaurar='1')
+        self.assertIn('Conta de teste', solicitar('/?mes=2020-04&novo=receita')[1])
+
+        pago = existente.split('/')[-1]
+        with conectar(self.banco) as db:
+            baixa = db.execute('SELECT id FROM pagamento WHERE conta_id=?', (pago,)).fetchone()[0]
+        html = solicitar(f'/revisar-lancamento?conta={pago}')[1]
+        self.assertIn('Registrar devolução', html)
+        self.assertIn(f'id="corrigir-baixa-{baixa}"', html)
+        self.assertNotIn('name="vencimento"', html)
+        resposta, html = solicitar('/conta/cancelar', dict(csrf=csrf, conta=pago, motivo='Sem efeito'))
+        self.assertEqual(resposta.status, 400)
+        self.assertIn('Existe pagamento ou recebimento ativo', html)
+        postar('/pagamento/corrigir', conta=pago, pagamento=baixa, operacao=secrets.token_urlsafe(24),
+               data='02/06/2020', valor='2100', conta_financeira=financeira, motivo='Ajuste conforme comprovante')
+        self.assertIn('Ver baixa substituta', solicitar(existente)[1])
+        devolucao = postar('/conta/devolucao', conta=pago, operacao=secrets.token_urlsafe(24),
+                          data='03/07/2020', valor='65', conta_financeira=financeira)
+        self.assertIn('Devolução vinculada', solicitar(devolucao)[1])
+        self.assertIn('R$ 2.935,00', solicitar(posicao)[1])
+        with conectar(self.banco) as db:
+            self.assertEqual(resumo(db, 1, '2020-06')['realizado']['receita'], 210000)
+            self.assertEqual(resumo(db, 1, '2020-07')['realizado']['despesa'], 6500)
         postar('/sair')
         self.assertNotIn('Visão anual', solicitar('/')[1])
+
+    def test_correcao_atomica_e_limite_de_devolucao_vinculada(self):
+        with conectar(self.banco) as db:
+            classe = db.execute("SELECT id FROM tipo_conta WHERE natureza='despesa' ORDER BY id LIMIT 1").fetchone()[0]
+            caminho = Aplicacao.gravar(None, db, 1, '2020-01', '/conta', dict(tipo_conta=classe, descricao='Compra',
+                                                                             vencimento='2020-01-05', previsto='100', programada='1'))
+            conta = int(caminho.split('/')[-1])
+            baixa = registrar_baixa(db, conta, '2020-01-05', 10000, secrets.token_urlsafe(24))
+            operacao = secrets.token_urlsafe(24)
+            inverso = devolver(db, 1, conta, '2020-02-07', 4000, None, 'Reembolso', operacao)
+            self.assertEqual(devolver(db, 1, conta, '2020-02-07', 4000, None, 'Reembolso', operacao), inverso)
+            self.assertEqual(resumo(db, 1, '2020-01')['realizado']['despesa'], 10000)
+            self.assertEqual(resumo(db, 1, '2020-02')['realizado']['receita'], 4000)
+            with self.assertRaisesRegex(ValueError, 'total realizado'):
+                devolver(db, 1, conta, '2020-02-09', 6001, None, 'Excedente', secrets.token_urlsafe(24))
+            with self.assertRaisesRegex(ValueError, 'sustenta uma devolução'):
+                corrigir_baixa(db, 1, conta, baixa, '2020-02-10', 9000, None, secrets.token_urlsafe(24), '2020-03-01', 'Ajuste de data')
+            self.assertEqual([(p['id'], p['estornado_em']) for p in movimentos(db, conta)], [(baixa, None)])
+            with self.assertRaisesRegex(ValueError, 'sustenta uma devolução'):
+                estornar_com_revisao(db, 1, conta, baixa, '2020-03-01', 'Desfazer baixa')
+            token = secrets.token_urlsafe(24)
+            for _ in range(2):
+                corrigir_baixa(db, 1, conta, baixa, '2020-01-06', 9000, None, token, '2020-03-01', 'Correção confirmada')
+            anterior, substituta = movimentos(db, conta)
+            self.assertEqual((anterior['substituta_id'], anterior['estornado_em'], substituta['valor']),
+                             (substituta['id'], '2020-03-01', 9000))
+            registrar_baixa(db, conta, '2020-03-05', 3000, secrets.token_urlsafe(24))
+            devolucao_tardia = devolver(db, 1, conta, '2020-03-08', 4500, None, 'Segundo reembolso', secrets.token_urlsafe(24))
+            self.assertEqual(limite_devolucao(db, conta, '2020-02-10'), 3500)
+            estornar_com_revisao(db, 1, devolucao_tardia, movimentos(db, devolucao_tardia)[0]['id'],
+                                 '2020-03-09', 'Segundo reembolso incorreto')
+            baixa_tardia = movimentos(db, conta)[-1]['id']
+            estornar_com_revisao(db, 1, conta, baixa_tardia, '2020-03-09', 'Baixa posterior incorreta')
+            baixa_devolucao = movimentos(db, inverso)[0]['id']
+            estornar_com_revisao(db, 1, inverso, baixa_devolucao, '2020-03-02', 'Devolução lançada por engano')
+            self.assertEqual(resumo(db, 1, '2020-02')['realizado'].get('receita', 0), 0)
+            with self.assertRaisesRegex(ValueError, 'nova devolução'):
+                mudar_cancelamento(db, 1, inverso, '2020-03-02', 'Restaurar', restaurar=True)
+            estornar_com_revisao(db, 1, conta, substituta['id'], '2020-03-02', 'Baixa substituta inválida')
+            mudar_cancelamento(db, 1, conta, '2020-03-02', 'Despesa cancelada')
+            self.assertEqual(resumo(db, 1, '2020-01')['previsto']['despesa'], 0)
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
     def test_atrasos_cruzam_o_ano_e_pagamento_nao_reescreve_mes_anterior(self):
         with conectar(self.banco) as db:

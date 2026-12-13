@@ -2,13 +2,13 @@ import re
 
 
 def saldos_em(db, casa, data):
-    return db.execute('''SELECT f.id,f.nome,s.data AS data_inicial,s.valor AS saldo_inicial,
+    return db.execute('''SELECT f.id,f.nome,f.arquivada_em,s.data AS data_inicial,s.valor AS saldo_inicial,
         CASE WHEN s.data<=? THEN s.valor + COALESCE((
             SELECT SUM(m.valor) FROM movimento_financeiro m
             WHERE m.conta_financeira_id=f.id AND m.data BETWEEN s.data AND ?
         ),0) END saldo
         FROM conta_financeira f LEFT JOIN saldo_inicial s ON s.conta_financeira_id=f.id
-        WHERE f.casa_id=? ORDER BY f.nome COLLATE NOCASE,f.id''', (data, data, casa)).fetchall()
+        WHERE f.casa_id=? ORDER BY f.arquivada_em IS NOT NULL,f.nome COLLATE NOCASE,f.id''', (data, data, casa)).fetchall()
 
 
 def definir_saldo_inicial(db, financeira, data, valor):

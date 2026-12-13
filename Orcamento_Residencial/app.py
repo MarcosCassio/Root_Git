@@ -10,15 +10,17 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from dados import PASTA, acesso_configurado, chave, conectar, criar_sessao, preparar, primeiro_acesso
-from conciliacao import buscar_lancamento, estornar, fila, historico_conciliacao, motivo_revisao, movimentos, registrar_baixa, registrar_conciliacao, vincular_conta_da_baixa
-from contas_financeiras import cadastrar_conta_financeira, listar_contas_financeiras, selecionar_conta_financeira
+from conciliacao import buscar_lancamento, fila, historico_conciliacao, motivo_revisao, movimentos, registrar_baixa, registrar_conciliacao, vincular_conta_da_baixa
+from contas_financeiras import arquivar_conta_financeira, cadastrar_conta_financeira, listar_contas_financeiras, selecionar_conta_financeira
 from financeiro import centavos, data_valida, hoje, mes_valido, resumo
 from graficos import serie_do_ano
 from historico import grade_mensal
 from padroes import buscar, listar, reajustes, vencimento_deslocado, vencimentos_da_serie, vincular_ou_gerar
+from revisoes import bloquear_escrita, corrigir_baixa, devolucoes_do_lancamento, devolver, estornar_com_revisao, historico_revisoes, lancamento_ativo, limite_devolucao, listar_cancelados, mudar_cancelamento, registrar_revisao, revisar_lancamento
 from saldos import baixas_sem_conta, definir_saldo_inicial, estornar_transferencia, extrato, listar_transferencias, saldos_em, transferir
 from telas import configurar_senha, detalhe, login, painel
 from telas_planejamento import detalhe_padrao, lista_padroes, pagina_conciliacao, pagina_tipos, visao_ampla
+from telas_revisoes import pagina_cancelados, pagina_revisao
 from telas_saldos import pagina_contas_financeiras, pagina_extrato, pagina_graficos
 from tipos_conta import buscar_tipo, cadastrar_tipo, listar_tipos
 
@@ -97,7 +99,8 @@ class Aplicacao(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        arquivos = {'/estilo.css': 'text/css', '/calendario.js': 'text/javascript', '/tipos-conta.js': 'text/javascript'}
+        arquivos = {'/estilo.css': 'text/css', '/calendario.js': 'text/javascript', '/tipos-conta.js': 'text/javascript',
+                    '/revisoes.js': 'text/javascript'}
         if url.path in arquivos:
             conteudo = Path(__file__).with_name(url.path[1:]).read_bytes()
             return self.responder(conteudo, tipo=arquivos[url.path] + '; charset=utf-8')
@@ -126,9 +129,15 @@ class Aplicacao(BaseHTTPRequestHandler):
                 return self.responder(pagina_tipos(mes, listar_tipos(db, casa), self.csrf()))
             if url.path == '/contas-financeiras':
                 return self.responder(self.pagina_financeiras(db, casa, mes))
+            if url.path == '/revisar-lancamento':
+                conta = buscar_lancamento(db, casa, filtros.get('conta', [''])[0])
+                if conta:
+                    return self.responder(self.pagina_revisao(db, casa, conta))
+            if url.path == '/cancelados':
+                return self.responder(pagina_cancelados(mes, listar_cancelados(db, casa)))
             if url.path.startswith('/conta-financeira/'):
                 try:
-                    financeira = selecionar_conta_financeira(db, casa, url.path.rsplit('/', 1)[-1])
+                    financeira = selecionar_conta_financeira(db, casa, url.path.rsplit('/', 1)[-1], aceitar_arquivada=True)
                     if financeira is not None:
                         return self.responder(self.pagina_extrato(db, casa, mes, financeira))
                 except ValueError:
@@ -164,7 +173,7 @@ class Aplicacao(BaseHTTPRequestHandler):
         lancamentos = db.execute('''SELECT c.id,c.descricao,c.pessoa,c.previsto,c.confirmado FROM conta c
                                      LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
                                     WHERE c.casa_id=? AND c.tipo=? AND c.vencimento BETWEEN ? AND ?
-                                      AND l.conta_id IS NULL ORDER BY c.descricao,c.id''',
+                                      AND l.conta_id IS NULL AND c.cancelada_em IS NULL ORDER BY c.descricao,c.id''',
                                  (casa, padrao['tipo'], mes + '-01', mes + '-31')).fetchall()
         vinculo = db.execute('SELECT conta_id FROM padrao_lancamento WHERE padrao_id=? AND mes=?',
                              (padrao['id'], mes)).fetchone()
@@ -183,8 +192,16 @@ class Aplicacao(BaseHTTPRequestHandler):
 
     def pagina_conta(self, db, casa, conta, erro='', form=None):
         historico = historico_conciliacao(db, conta['id'])
+        devolucao = db.execute('SELECT original_id FROM contralancamento WHERE conta_id=?', (conta['id'],)).fetchone()
         return detalhe(conta, movimentos(db, conta['id']), self.csrf(), hoje(), listar_tipos(db, casa),
-                       historico, secrets.token_urlsafe(24), listar_contas_financeiras(db, casa), erro, form)
+                       historico, secrets.token_urlsafe(24), listar_contas_financeiras(db, casa), devolucao, erro, form)
+
+    def pagina_revisao(self, db, casa, conta, erro=''):
+        id_conta = conta['id']
+        original = db.execute('SELECT original_id FROM contralancamento WHERE conta_id=?', (id_conta,)).fetchone()
+        return pagina_revisao(conta, movimentos(db, id_conta), historico_revisoes(db, id_conta),
+                              devolucoes_do_lancamento(db, id_conta), original, limite_devolucao(db, id_conta, hoje()),
+                              listar_tipos(db, casa), listar_contas_financeiras(db, casa), self.csrf(), hoje(), erro)
 
     def pagina_financeiras(self, db, casa, mes, erro=''):
         corte = hoje()
@@ -249,13 +266,17 @@ class Aplicacao(BaseHTTPRequestHandler):
                     return self.responder(pagina_tipos(mes, listar_tipos(db, casa), self.csrf(), mensagem), 400)
                 if rota in ('/conta-financeira','/transferencia','/transferencia/estornar'):
                     return self.responder(self.pagina_financeiras(db, casa, mes, mensagem), 400)
-                if rota == '/saldo-inicial':
+                if rota in ('/saldo-inicial','/conta-financeira/arquivar'):
                     try:
-                        financeira = selecionar_conta_financeira(db, casa, form.get('conta_financeira'))
+                        financeira = selecionar_conta_financeira(db, casa, form.get('conta_financeira'), aceitar_arquivada=True)
                         if financeira is not None:
                             return self.responder(self.pagina_extrato(db, casa, mes, financeira, mensagem), 400)
                     except ValueError:
                         pass
+                if rota in ('/conta/editar','/conta/cancelar','/conta/restaurar','/conta/devolucao','/pagamento/corrigir'):
+                    c = buscar_lancamento(db, casa, form.get('conta'))
+                    if c:
+                        return self.responder(self.pagina_revisao(db, casa, c, mensagem), 400)
                 if rota == '/padrao':
                     return self.responder(lista_padroes(mes, listar(db, casa, mes), self.csrf(), listar_tipos(db, casa),
                                                         listar_contas_financeiras(db, casa), mensagem), 400)
@@ -271,11 +292,14 @@ class Aplicacao(BaseHTTPRequestHandler):
             return self.redirecionar(destino)
 
     def gravar(self, db, casa, mes, rota, f):
+        if rota == '/conta-financeira/arquivar':
+            financeira = arquivar_conta_financeira(db, casa, f['conta_financeira'], hoje(), restaurar=f.get('restaurar') == '1')
+            return f'/conta-financeira/{financeira}?mes={mes}'
         if rota == '/conta-financeira':
             cadastrar_conta_financeira(db, casa, f['nome'])
             return f'/contas-financeiras?mes={mes}'
         if rota == '/saldo-inicial':
-            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
+            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'), aceitar_arquivada=True)
             if financeira is None:
                 raise ValueError('Selecione uma conta para o saldo inicial.')
             saldo = f['valor'].strip()
@@ -283,6 +307,7 @@ class Aplicacao(BaseHTTPRequestHandler):
             definir_saldo_inicial(db, financeira, data_realizada(f['data']), valor)
             return f'/conta-financeira/{financeira}?mes={mes}'
         if rota == '/transferencia':
+            bloquear_escrita(db)
             origem = selecionar_conta_financeira(db, casa, f.get('origem'))
             destino = selecionar_conta_financeira(db, casa, f.get('destino'))
             transferir(db, casa, origem, destino, data_realizada(f['data']), centavos(f['valor']),
@@ -307,8 +332,8 @@ class Aplicacao(BaseHTTPRequestHandler):
             nome, pessoa = texto_curto(f['descricao']), texto_curto(f.get('pessoa') or 'Casa')
             _, variavel, _ = classificacao_despesa(tipo, f)
             meio, valor = texto_curto(f.get('meio') or 'A definir'), centavos(f['valor'])
-            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
             db.execute('BEGIN IMMEDIATE')
+            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
             existentes = db.execute('SELECT descricao,pessoa FROM padrao WHERE casa_id=? AND tipo=?', (casa, tipo))
             if any(r['descricao'].casefold() == nome.casefold() and r['pessoa'].casefold() == pessoa.casefold() for r in existentes):
                 raise ValueError('Já existe um padrão com esse nome, tipo e pessoa. Registre o reajuste nele.')
@@ -338,7 +363,8 @@ class Aplicacao(BaseHTTPRequestHandler):
                     raise ValueError('O mês final precisa ser igual ou posterior ao início.')
                 db.execute('UPDATE padrao SET fim=? WHERE id=? AND casa_id=?', (fim, padrao_id, casa))
             else:
-                financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
+                escolha = f.get('conta_financeira')
+                financeira = selecionar_conta_financeira(db, casa, escolha, aceitar_arquivada=escolha == str(p['conta_financeira_id']))
                 db.execute('UPDATE padrao SET conta_financeira_id=? WHERE id=? AND casa_id=?', (financeira, padrao_id, casa))
             return f'/padrao/{padrao_id}?mes={mes}'
         if rota == '/conta':
@@ -359,6 +385,7 @@ class Aplicacao(BaseHTTPRequestHandler):
             identificacao = (casa, tipo, texto_curto(f['descricao']), classe['nome'],
                              texto_curto(f.get('pessoa') or 'Casa'), texto_curto(f.get('meio') or 'A definir'))
             programada, variavel, pontual = classificacao_despesa(tipo, f)
+            bloquear_escrita(db)
             financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
             primeiro_id = None
             for n, data in enumerate(datas):
@@ -370,31 +397,57 @@ class Aplicacao(BaseHTTPRequestHandler):
                     primeiro_id = cursor.lastrowid
             return f'/conta/{primeiro_id}'
         if rota == '/conta/classificar':
-            id_conta = int(f['conta'])
-            conta = db.execute('SELECT tipo FROM conta WHERE id=? AND casa_id=?', (id_conta, casa)).fetchone()
-            if not conta:
-                raise ValueError('Lançamento não encontrado.')
+            conta = lancamento_ativo(db, casa, f.get('conta'))
+            id_conta = conta['id']
             classe = buscar_tipo(db, casa, f.get('tipo_conta'), conta['tipo'])
             programada, variavel, pontual = classificacao_despesa(conta['tipo'], f)
-            db.execute('''UPDATE conta SET categoria=?,tipo_conta_id=?,programada=?,variavel=?,pontual=?
-                           WHERE id=? AND casa_id=?''', (classe['nome'], classe['id'], programada, variavel, pontual, id_conta, casa))
+            revisar_lancamento(db, casa, id_conta, dict(categoria=classe['nome'], tipo_conta_id=classe['id'],
+                               programada=programada, variavel=variavel, pontual=pontual), 'Classificação atualizada')
             return f'/conta/{id_conta}'
         if rota == '/conta/financeira':
-            c = buscar_lancamento(db, casa, f.get('conta'))
-            if c is None:
-                raise ValueError('Lançamento não encontrado.')
-            financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
-            db.execute('UPDATE conta SET conta_financeira_id=? WHERE id=? AND casa_id=?', (financeira, c['id'], casa))
+            c = lancamento_ativo(db, casa, f.get('conta'))
+            escolha = f.get('conta_financeira')
+            financeira = selecionar_conta_financeira(db, casa, escolha, aceitar_arquivada=escolha == str(c['conta_financeira_id']))
+            revisar_lancamento(db, casa, c['id'], dict(conta_financeira_id=financeira), 'Conta prevista atualizada')
             return f'/conta/{c["id"]}'
+        if rota in ('/conta/cancelar','/conta/restaurar'):
+            conta = buscar_lancamento(db, casa, f.get('conta'))
+            if conta is None:
+                raise ValueError('Lançamento não encontrado.')
+            mudar_cancelamento(db, casa, conta['id'], hoje(), f['motivo'], restaurar=rota == '/conta/restaurar')
+            return f'/revisar-lancamento?conta={conta["id"]}'
+        if rota in ('/conta/editar','/conta/devolucao','/pagamento/corrigir'):
+            conta = lancamento_ativo(db, casa, f.get('conta'))
+            id_conta = conta['id']
+            escolha = f.get('conta_financeira')
+            manter_arquivada = rota == '/conta/editar' and escolha == str(conta['conta_financeira_id'])
+            financeira = selecionar_conta_financeira(db, casa, escolha, aceitar_arquivada=manter_arquivada or rota == '/pagamento/corrigir')
+            if rota == '/conta/editar':
+                classe = buscar_tipo(db, casa, f.get('tipo_conta'), conta['tipo'])
+                alteracoes = dict(descricao=texto_curto(f['descricao']), pessoa=texto_curto(f.get('pessoa') or 'Casa'),
+                                  meio=texto_curto(f.get('meio') or 'A definir'), categoria=classe['nome'],
+                                  tipo_conta_id=classe['id'], conta_financeira_id=financeira)
+                if 'vencimento' in f:
+                    alteracoes.update(vencimento=data_valida(f['vencimento']), previsto=centavos(f['previsto']),
+                                      confirmado=centavos(f['confirmado']) if f.get('confirmado') else None)
+                revisar_lancamento(db, casa, id_conta, alteracoes, f['motivo'])
+                return f'/revisar-lancamento?conta={id_conta}'
+            if rota == '/conta/devolucao':
+                descricao = texto_curto(f.get('descricao') or 'Devolução de ' + conta['descricao'][:87])
+                mov = devolver(db, casa, id_conta, data_realizada(f['data']), centavos(f['valor']), financeira, descricao, f.get('operacao'))
+                return f'/conta/{mov}'
+            corrigir_baixa(db, casa, id_conta, int(f['pagamento']), data_realizada(f['data']), centavos(f['valor']),
+                           financeira, f.get('operacao'), hoje(), f['motivo'])
+            return f'/revisar-lancamento?conta={id_conta}#corrigir-baixas'
         if rota in ('/pagamento', '/confirmado', '/pagamento/estornar', '/conta/conciliar', '/pagamento/financeira'):
-            lancamento = buscar_lancamento(db, casa, f.get('conta'))
-            if not lancamento:
-                raise ValueError('Conta não encontrada.')
+            lancamento = lancamento_ativo(db, casa, f.get('conta'))
             id_conta = lancamento['id']
             if rota == '/confirmado':
                 valor = centavos(f['valor'])
-                db.execute('UPDATE conta SET confirmado=? WHERE id=? AND casa_id=?', (valor, id_conta, casa))
+                revisar_lancamento(db, casa, id_conta, dict(confirmado=valor), 'Valor confirmado atualizado', permitir_confirmacao=True)
             elif rota == '/pagamento':
+                if db.execute('SELECT 1 FROM contralancamento WHERE conta_id=?', (id_conta,)).fetchone():
+                    raise ValueError('Para registrar outra devolução, abra o lançamento original.')
                 valor = centavos(f['valor'])
                 data = data_realizada(f['data'])
                 if valor <= 0:
@@ -402,11 +455,16 @@ class Aplicacao(BaseHTTPRequestHandler):
                 financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
                 registrar_baixa(db, id_conta, data, valor, f.get('operacao'), financeira)
             elif rota == '/pagamento/financeira':
-                financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'))
-                vincular_conta_da_baixa(db, id_conta, int(f['pagamento']), financeira)
-                return f'/conta/{id_conta}#baixa-{int(f["pagamento"])}'
+                financeira = selecionar_conta_financeira(db, casa, f.get('conta_financeira'), aceitar_arquivada=True)
+                id_baixa = int(f['pagamento'])
+                ativo = db.execute('SELECT conta_financeira_id FROM pagamento_ativo WHERE id=? AND conta_id=?', (id_baixa, id_conta)).fetchone()
+                vincular_conta_da_baixa(db, id_conta, id_baixa, financeira)
+                if ativo and ativo['conta_financeira_id'] != financeira:
+                    registrar_revisao(db, id_conta, 'edicao', f'Conta usada na baixa {id_baixa}',
+                                      {'conta_financeira_id': ativo['conta_financeira_id']}, {'conta_financeira_id': financeira})
+                return f'/conta/{id_conta}#baixa-{id_baixa}'
             elif rota == '/pagamento/estornar':
-                estornar(db, id_conta, int(f['pagamento']), hoje(), f['motivo'])
+                estornar_com_revisao(db, casa, id_conta, int(f['pagamento']), hoje(), f['motivo'])
             else:
                 if lancamento['tipo'] != 'despesa':
                     raise ValueError('A fila de conciliação destina-se a despesas.')

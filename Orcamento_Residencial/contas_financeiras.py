@@ -21,7 +21,7 @@ def nome_destino_anterior(meio):
 
 
 def listar_contas_financeiras(db, casa):
-    return db.execute('SELECT id,nome FROM conta_financeira WHERE casa_id=? ORDER BY nome COLLATE NOCASE,id', (casa,)).fetchall()
+    return db.execute('SELECT id,nome,arquivada_em FROM conta_financeira WHERE casa_id=? ORDER BY arquivada_em IS NOT NULL,nome COLLATE NOCASE,id', (casa,)).fetchall()
 
 
 def cadastrar_conta_financeira(db, casa, nome, *, aceitar_existente=False):
@@ -38,13 +38,24 @@ def cadastrar_conta_financeira(db, casa, nome, *, aceitar_existente=False):
     return db.execute('SELECT id FROM conta_financeira WHERE casa_id=? AND chave=?', (casa, chave)).fetchone()['id']
 
 
-def selecionar_conta_financeira(db, casa, escolha):
+def selecionar_conta_financeira(db, casa, escolha, *, aceitar_arquivada=False):
     if escolha in (None, ''):
         return None
     escolha = str(escolha)
     if not re.fullmatch(r'[0-9]{1,19}', escolha) or not 0 < int(escolha) <= 2**63 - 1:
         raise ValueError('Selecione uma conta financeira válida.')
-    conta = db.execute('SELECT id FROM conta_financeira WHERE casa_id=? AND id=?', (casa, int(escolha))).fetchone()
+    conta = db.execute('SELECT id,arquivada_em FROM conta_financeira WHERE casa_id=? AND id=?', (casa, int(escolha))).fetchone()
     if conta is None:
         raise ValueError('Selecione uma conta financeira cadastrada no seu orçamento.')
+    if conta['arquivada_em'] and not aceitar_arquivada:
+        raise ValueError('Esta conta está arquivada. Escolha uma conta ativa.')
     return conta['id']
+
+
+def arquivar_conta_financeira(db, casa, escolha, data, *, restaurar=False):
+    id_conta = selecionar_conta_financeira(db, casa, escolha, aceitar_arquivada=True)
+    if id_conta is None:
+        raise ValueError('Selecione uma conta financeira válida.')
+    db.execute('UPDATE conta_financeira SET arquivada_em=? WHERE id=? AND casa_id=?',
+               (None if restaurar else data, id_conta, casa))
+    return id_conta

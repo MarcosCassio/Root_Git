@@ -48,17 +48,23 @@ O catálogo tem tipos de receita e despesa separados. Use **Tipos de conta** par
 
 Para despesas, a programação e o comportamento do valor determinam o grupo exibido: **Fixa** ou **Variável** para gastos programados e **Não programada** para os demais. Gastos não programados entram no resultado do mês e ficam fora da média usada nas projeções. As categorias antigas são aproveitadas no catálogo. Quando a programação não consta no histórico, o grupo é **A revisar**. Para completar essa informação, abra o lançamento e use **Classificação do lançamento**.
 
-## Conciliação e correção de baixas
+## Conciliação e revisão de lançamentos
 
 Em **A conciliar**, confira as faturas importadas que não têm baixa integral registrada. Ao encontrar um comprovante, registre a data e o valor do pagamento. Se confirmar que ainda há um valor a pagar, salve **Em aberto confirmado**. Se verificar que já não existe pendência, selecione **Sem pendência** e informe o motivo. A decisão fica no histórico. O caixa só muda quando uma baixa é registrada ou estornada.
 
-Em um lançamento, use **Estornar baixa** para corrigir um pagamento ou recebimento lançado por engano. O movimento original e o motivo ficam no histórico. O total é recalculado na data original, inclusive quando a correção altera um mês anterior. Reenviar o mesmo formulário de baixa não cria um segundo movimento.
+Abra um lançamento e clique em **Revisar lançamento**. Para previsões sem baixa ativa, você pode alterar a data e os valores ou cancelar a ocorrência. Use **Ver cancelados** para consultar o histórico e restaurar uma previsão. O cancelamento de uma ocorrência vinculada a um padrão vale somente para aquele mês.
+
+Se uma baixa foi registrada por engano, use **Corrigir baixa** para estornar a original e gravar a substituta em uma única operação. Use **Estornar baixa** se precisar apenas desfazer o registro incorreto. O movimento original e o motivo ficam no histórico. O caixa é recalculado na data original e, quando houver substituição, na nova data. Reenviar o mesmo formulário de baixa ou de correção não cria outro movimento.
+
+Se houve um reembolso ou uma devolução real, use **Registrar devolução** no lançamento original. O app cria um movimento vinculado na direção inversa, com a data e a conta informadas. O limite considera o total realizado até a data da devolução e as devoluções já registradas.
 
 ## Contas financeiras
 
 Cadastre nomes em **Contas financeiras** para selecionar uma conta prevista nas receitas, despesas e padrões mensais. A conta realmente usada é informada separadamente ao registrar o recebimento ou pagamento. Para completar baixas antigas, abra **Baixas sem conta vinculada** em Contas financeiras e selecione a conta que aparece no extrato ou comprovante. A forma de pagamento, como Pix ou boleto, é um campo separado.
 
 Abra a conta e informe o **saldo no início do dia** de referência. O saldo calculado soma as baixas vinculadas e as transferências desse dia em diante. O total da tela soma as contas que já têm saldo inicial; uma conta sem saldo inicial é identificada como **A configurar**. Ao transferir, o valor sai da conta de origem e entra na de destino. A transferência aparece nos extratos, sem compor receitas ou despesas do orçamento.
+
+Use **Arquivar conta** no extrato para retirar uma conta das novas movimentações e preservar o saldo e o histórico. Você pode reativá-la na mesma tela.
 
 Em **Gráficos**, escolha o ano para comparar valores previstos, confirmados e realizados. A curva de saldo consolidado mostra os períodos em que todas as contas têm saldo inicial definido até a data de consulta. Os saldos são calculados com os dados registrados no app.
 

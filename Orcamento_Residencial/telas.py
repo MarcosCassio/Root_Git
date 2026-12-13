@@ -58,14 +58,15 @@ def data_br(data):
     return '/'.join(reversed(data.split('-')))
 
 
-def campo_data(nome, rotulo, inicial, periodo=False, requerido=True, digitada=None):
+def campo_data(nome, rotulo, inicial, periodo=False, requerido=True, digitada=None, *, identificador=None):
     formato = 'MM/AAAA' if periodo else 'DD/MM/AAAA'
     padrao = '[0-9]{2}/[0-9]{4}|[0-9]{6}' if periodo else '[0-9]{2}/[0-9]{2}/[0-9]{4}|[0-9]{8}'
     tipo = 'month' if periodo else 'date'
     acao = 'Escolher mês' if periodo else 'Abrir calendário'
     required = ' required' if requerido else ''
-    return (f'<div class="campo-data" data-calendario="{tipo}"><label for="campo-{nome}">{rotulo} ({formato})</label>'
-            f'<div class="controle-data"><input id="campo-{nome}" name="{nome}" value="{escape(digitada if digitada is not None else data_br(inicial))}" '
+    identificador = identificador or f'campo-{nome}'
+    return (f'<div class="campo-data" data-calendario="{tipo}"><label for="{identificador}">{rotulo} ({formato})</label>'
+            f'<div class="controle-data"><input id="{identificador}" name="{nome}" value="{escape(digitada if digitada is not None else data_br(inicial))}" '
             f'placeholder="{formato}" inputmode="numeric" autocomplete="off" '
             f'maxlength="{len(formato)}" pattern="{padrao}" title="Formato {formato}"{required}>'
             f'<button class="secundario botao-calendario" type="button" aria-label="{acao}" title="{acao}" hidden>'
@@ -73,9 +74,9 @@ def campo_data(nome, rotulo, inicial, periodo=False, requerido=True, digitada=No
             f'<input class="seletor-calendario" type="{tipo}" aria-label="{acao}" hidden></div></div>')
 
 
-def campo_texto(nome, rotulo, exemplo, requerido=False):
+def campo_texto(nome, rotulo, exemplo, requerido=False, inicial=''):
     required = ' required' if requerido else ''
-    return (f'<label>{rotulo}<input name="{nome}" maxlength="100" placeholder="{exemplo}" '
+    return (f'<label>{rotulo}<input name="{nome}" maxlength="100" placeholder="{exemplo}" value="{escape(inicial)}" '
             f'lang="pt-BR" spellcheck="true"{required}></label>')
 
 
@@ -90,8 +91,10 @@ def seletor_tipos(tipos, natureza=None, selecionado=None):
     return '<label>Tipo de conta<select name="tipo_conta" data-tipo-conta required><option value="">Selecione</option>' + ''.join(grupos) + '</select></label>'
 
 
-def seletor_conta_financeira(contas, mes, rotulo, selecionada=None, *, nome='conta_financeira', obrigatoria=False, link=True):
-    opcoes = ''.join(f'<option value="{c["id"]}"{" selected" if str(c["id"]) == str(selecionada) else ""}>{escape(c["nome"])}</option>' for c in contas)
+def seletor_conta_financeira(contas, mes, rotulo, selecionada=None, *, nome='conta_financeira', obrigatoria=False, link=True, historica=False):
+    opcoes = ''.join(f'<option value="{c["id"]}"{" selected" if str(c["id"]) == str(selecionada) else ""}>'
+                     f'{escape(c["nome"])}{" (arquivada)" if c["arquivada_em"] else ""}</option>'
+                     for c in contas if not c['arquivada_em'] or historica or str(c['id']) == str(selecionada))
     vazio = 'Selecione' if obrigatoria else 'Sem conta definida'
     required = ' required' if obrigatoria else ''
     gerenciar = f'<small><a href="/contas-financeiras?mes={mes}">Gerenciar contas financeiras</a></small>' if link else ''
@@ -238,7 +241,7 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, financeiras, erro='', pess
     <p>Receitas pela data esperada. Despesas pelo vencimento. Baixas até {data_br(d['corte'])}.</p></div>
     <div class="linha"><a class="link-acao" href="/?mes={mes}&amp;novo=receita#novo-lancamento">Prever receita</a>
     <a class="link-acao" href="/?mes={mes}&amp;novo=despesa#novo-lancamento">Cadastrar despesa</a>
-    <a class="link-acao" href="/conciliacao?mes={mes}">A conciliar</a>{botao_fechamento}</div></div>
+    <a class="link-acao" href="/conciliacao?mes={mes}">A conciliar</a><a href="/cancelados?mes={mes}">Ver cancelados</a>{botao_fechamento}</div></div>
     {formulario}
     {revisao}{filtro}
     {tabela(('Lançamento','Data prevista','Tipo','Previsto','Confirmado','Realizado','Pendente'), linhas, 'Nenhum lançamento neste mês.')}</section>
@@ -251,10 +254,15 @@ def painel(mes, d, anual, csrf, hoje, fechado, tipos, financeiras, erro='', pess
     {tabela(('Mês','Receita prevista','Despesa prevista','Despesa confirmada','Fluxo em caixa','Resultado projetado'), anos, '')}</section>''')
 
 
-def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeiras, erro='', form=None):
+def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeiras, devolucao, erro='', form=None):
     nome = escape(conta['descricao'])
     mes = conta['vencimento'][:7]
     ctx = contexto(mes, csrf) + f'<input type="hidden" name="conta" value="{conta["id"]}">'
+    revisao = f'/revisar-lancamento?conta={conta["id"]}'
+    if conta['cancelada_em']:
+        return pagina(conta['descricao'], f'''<header>{marca()}<a href="/?mes={mes}">Voltar ao mês</a></header>
+        <div class="hero"><div><h1>{nome}</h1><p>Cancelado em {data_br(conta['cancelada_em'])}.</p></div></div>
+        <section class="bloco"><p>O lançamento está preservado no histórico.</p><a href="{revisao}">Ver histórico e opções</a></section>''')
     recebido = conta['tipo'] == 'receita'
     efetivado = sum(p['valor'] for p in pagamentos if not p['estornado_em'])
     total = valor_considerado(conta)
@@ -264,17 +272,24 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeir
     for p in pagamentos:
         if p['estornado_em']:
             estado = f'Estornada em {data_br(p["estornado_em"])}<small>{escape(p["motivo_estorno"])}</small>'
+            if p['substituta_id']:
+                estado += f'<small><a href="#baixa-{p["substituta_id"]}">Ver baixa substituta</a></small>'
             acao = '—'
         else:
             estado = 'Registrada'
+            if p['original_id']:
+                estado += f'<small>Corrige a <a href="#baixa-{p["original_id"]}">baixa original</a></small>'
             acao = (f'<details><summary>Estornar baixa</summary><form class="estorno" method="post" action="/pagamento/estornar">{ctx}'
                     f'<input type="hidden" name="pagamento" value="{p["id"]}">'
                     '<label>Motivo<input name="motivo" required maxlength="300"></label><button>Confirmar estorno</button></form></details>')
-            acao += (f'<details id="baixa-{p["id"]}"><summary>Informar conta</summary><form class="estorno" method="post" action="/pagamento/financeira">{ctx}'
+            acao += (f'<details><summary>Informar conta</summary><form class="estorno" method="post" action="/pagamento/financeira">{ctx}'
                      f'<input type="hidden" name="pagamento" value="{p["id"]}">'
-                     f'{seletor_conta_financeira(financeiras,mes,"Conta usada",p["conta_financeira_id"],link=False)}'
+                     f'{seletor_conta_financeira(financeiras,mes,"Conta usada",p["conta_financeira_id"],link=False,historica=True)}'
                      '<button>Salvar conta</button></form></details>')
-        linhas.append((data_br(p['data']), dinheiro(p['valor']), escape(p['conta_financeira_nome'] or 'Sem conta definida'), estado, acao))
+            if not devolucao:
+                acao += f'<a href="{revisao}#corrigir-baixa-{p["id"]}">Corrigir baixa</a>'
+        linhas.append((f'<span id="baixa-{p["id"]}">{data_br(p["data"])}</span>', dinheiro(p['valor']),
+                       escape(p['conta_financeira_nome'] or 'Sem conta definida'), estado, acao))
     titulo_pendencia = 'A receber' if recebido else 'A pagar'
     if situacao == 'sem_pendencia':
         titulo_pendencia, pendente = 'Sem pendência', 0
@@ -309,21 +324,26 @@ def detalhe(conta, pagamentos, csrf, hoje, tipos, historico, operacao, financeir
         {tabela(('Data','Situação','Motivo'), revisoes, 'Nenhuma revisão registrada.')}</section>'''
     entrada = form or {}
     rotulo_baixa = 'Em qual conta recebeu?' if recebido else 'De qual conta saiu?'
+    dados_origem = (f'<p>Devolução vinculada ao <a href="/conta/{devolucao["original_id"]}">lançamento original</a>.</p>' if devolucao else '')
+    form_baixa = f'''<form class="grade" method="post" action="/pagamento">{ctx}
+    <input type="hidden" name="operacao" value="{operacao}">{campo_data('data','Data',hoje,digitada=entrada.get('data'))}
+    {campo_valor('valor','Valor',inicial=entrada.get('valor',''))}
+    {seletor_conta_financeira(financeiras,mes,rotulo_baixa,entrada.get('conta_financeira'))}<div><button>Registrar</button></div></form>''' if not devolucao else ''
+    titulo_baixas = 'Movimentação da devolução' if devolucao else f'Registrar {registro}'
+    confirmacao = '' if devolucao else f'''<section class="bloco"><h2>Atualizar valor confirmado</h2>
+    <p>A previsão original continua disponível para comparação.</p>
+    <form class="grade" method="post" action="/confirmado">{ctx}{campo_valor('valor','Valor confirmado')}
+    <div><button>Confirmar valor</button></div></form></section>'''
     return pagina(conta['descricao'], f'''<header>{marca()}<nav aria-label="Orçamento">
     <a href="/?mes={mes}">Voltar ao mês</a><a href="/conciliacao?mes={mes}">A conciliar</a></nav></header>
     <div class="hero"><div><p class="rotulo">{conta['tipo'].upper()}</p><h1>{nome}</h1>
     <p>{escape(conta['categoria'])}{grupo} · {escape(conta['pessoa'])} · {data_esperada} {data_br(conta['vencimento'])}</p>
-    <p>{rotulo_financeira}: {escape(financeira)}{meio}</p></div></div>
+    <p>{rotulo_financeira}: {escape(financeira)}{meio}</p>{dados_origem}</div>
+    <a class="link-acao" href="{revisao}">Revisar lançamento</a></div>
     {alerta}<div class="cards">{cards}</div>
-    <section class="bloco" id="baixas"><h2>Registrar {registro}</h2><form class="grade" method="post" action="/pagamento">{ctx}
-    <input type="hidden" name="operacao" value="{operacao}">{campo_data('data','Data',hoje,digitada=entrada.get('data'))}
-    {campo_valor('valor','Valor',inicial=entrada.get('valor',''))}
-    {seletor_conta_financeira(financeiras,mes,rotulo_baixa,entrada.get('conta_financeira'))}<div><button>Registrar</button></div></form>
-    <p>Use o estorno para corrigir uma baixa lançada por engano. O valor sai do caixa na data original, e o registro permanece no histórico.</p>
-    {tabela(('Data','Valor','Conta usada','Situação','Ação'), linhas, 'Nenhum movimento registrado.')}</section>{conciliacao}
-    <section class="bloco"><h2>Atualizar valor confirmado</h2><p>A previsão original continua disponível para comparação.</p>
-    <form class="grade" method="post" action="/confirmado">{ctx}{campo_valor('valor','Valor confirmado')}
-    <div><button>Confirmar valor</button></div></form></section>
+    <section class="bloco" id="baixas"><h2>{titulo_baixas}</h2>{form_baixa}
+    <p>Use o estorno para desfazer uma baixa lançada por engano. O caixa é recalculado na data original e a baixa fica no histórico.</p>
+    {tabela(('Data','Valor','Conta usada','Situação','Ação'), linhas, 'Nenhum movimento registrado.')}</section>{conciliacao}{confirmacao}
     <section class="bloco"><h2>Classificação do lançamento</h2>
     <form class="grade" method="post" action="/conta/classificar">{ctx}
     {seletor_tipos(tipos, conta['tipo'], conta['tipo_conta_id'])}{campos}

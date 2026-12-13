@@ -42,6 +42,7 @@ for (const campo of document.querySelectorAll("[data-calendario]")) {
         if (!nativo.value) return;
         const partes = nativo.value.split("-");
         texto.value = (periodo ? partes.slice(0, 2) : partes).reverse().join("/");
+        texto.dispatchEvent(new Event("input", { bubbles: true }));
         if (nativo.classList.contains("aberto")) {
             nativo.classList.remove("aberto");
             nativo.tabIndex = -1;

@@ -26,7 +26,7 @@ def contas_no_corte(db, casa, corte, fim, inicio=None):
                       ORDER BY r.data DESC,r.id DESC LIMIT 1),'normal') situacao
         FROM conta c LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
         LEFT JOIN conta_financeira f ON f.id=c.conta_financeira_id
-        WHERE c.casa_id=? AND {periodo}
+        WHERE c.casa_id=? AND c.cancelada_em IS NULL AND {periodo}
         ORDER BY c.vencimento,c.id
     ''', (corte, corte, casa, *datas)).fetchall()
 
@@ -48,9 +48,12 @@ def historico_conciliacao(db, conta):
 
 
 def movimentos(db, conta):
-    return db.execute('''SELECT p.*,e.data estornado_em,e.motivo motivo_estorno,f.nome conta_financeira_nome
+    return db.execute('''SELECT p.*,e.data estornado_em,e.motivo motivo_estorno,f.nome conta_financeira_nome,
+                                r.substituta_id,s.original_id
                          FROM pagamento p LEFT JOIN estorno_pagamento e ON e.pagamento_id=p.id
                          LEFT JOIN conta_financeira f ON f.id=p.conta_financeira_id
+                         LEFT JOIN correcao_baixa r ON r.original_id=p.id
+                         LEFT JOIN correcao_baixa s ON s.substituta_id=p.id
                          WHERE p.conta_id=? ORDER BY p.data,p.id''', (conta,)).fetchall()
 
 
@@ -60,10 +63,11 @@ def registrar_baixa(db, conta, data, valor, operacao, financeira=None):
     nova = db.execute('''INSERT INTO pagamento(conta_id,data,valor,operacao,conta_financeira_id) VALUES(?,?,?,?,?)
                          ON CONFLICT(conta_id,operacao) DO NOTHING RETURNING id''', (conta, data, valor, operacao, financeira)).fetchone()
     if nova:
-        return
-    existente = db.execute('SELECT data,valor,conta_financeira_id FROM pagamento WHERE conta_id=? AND operacao=?', (conta, operacao)).fetchone()
-    if tuple(existente) != (data, valor, financeira):
+        return nova['id']
+    existente = db.execute('SELECT id,data,valor,conta_financeira_id FROM pagamento WHERE conta_id=? AND operacao=?', (conta, operacao)).fetchone()
+    if tuple(existente)[1:] != (data, valor, financeira):
         raise ValueError('Esta operação já foi enviada. Confira o histórico e atualize a página.')
+    return existente['id']
 
 
 def vincular_conta_da_baixa(db, lancamento, pagamento, financeira):
@@ -93,7 +97,8 @@ def registrar_conciliacao(db, conta, data, situacao, motivo):
     if situacao not in SITUACOES:
         raise ValueError('Selecione uma situação válida.')
     motivo = motivo_revisao(motivo)
-    db.execute('BEGIN IMMEDIATE')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     anterior = db.execute('''SELECT situacao FROM conciliacao_conta WHERE conta_id=?
                              ORDER BY data DESC,id DESC LIMIT 1''', (conta,)).fetchone()
     if anterior and anterior['situacao'] == situacao:

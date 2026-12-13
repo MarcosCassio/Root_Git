@@ -27,13 +27,13 @@ def listar(db, casa, mes):
 
 def vigentes(db, casa, mes):
     return db.execute('''
-        SELECT p.*, v.valor, v.vigencia, f.nome conta_financeira_nome
+        SELECT p.*, v.valor, v.vigencia, f.nome conta_financeira_nome, f.id conta_financeira_ativa_id
           FROM padrao p JOIN padrao_valor v ON v.id=(
               SELECT id FROM padrao_valor WHERE padrao_id=p.id AND vigencia<=?
               ORDER BY vigencia DESC,id DESC LIMIT 1
           )
           LEFT JOIN padrao_lancamento l ON l.padrao_id=p.id AND l.mes=?
-          LEFT JOIN conta_financeira f ON f.id=p.conta_financeira_id
+          LEFT JOIN conta_financeira f ON f.id=p.conta_financeira_id AND f.arquivada_em IS NULL
          WHERE p.casa_id=? AND p.inicio<=? AND (p.fim IS NULL OR p.fim>=?) AND l.conta_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM mes_encerrado WHERE casa_id=p.casa_id AND mes=?)
     ''', (mes, mes, casa, mes, mes, mes)).fetchall()
@@ -106,7 +106,7 @@ def vincular_ou_gerar(db, casa, mes, padrao_id, conta_id=None):
     if conta_id is not None:
         conta = db.execute('''SELECT c.* FROM conta c LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
                               WHERE c.id=? AND c.casa_id=? AND c.tipo=? AND c.vencimento BETWEEN ? AND ?
-                                AND l.conta_id IS NULL''',
+                                AND l.conta_id IS NULL AND c.cancelada_em IS NULL''',
                            (conta_id, casa, padrao['tipo'], mes + '-01', mes + '-31')).fetchone()
         if not conta:
             raise ValueError('Selecione um lançamento ainda sem vínculo, do mesmo tipo e mês.')
@@ -115,7 +115,7 @@ def vincular_ou_gerar(db, casa, mes, padrao_id, conta_id=None):
         if p is None:
             raise ValueError('Este mês está encerrado ou o padrão ainda está sem valor válido.')
         existentes = db.execute('''SELECT c.* FROM conta c LEFT JOIN padrao_lancamento l ON l.conta_id=c.id
-                                    WHERE c.casa_id=? AND c.vencimento BETWEEN ? AND ? AND l.conta_id IS NULL''',
+                                    WHERE c.casa_id=? AND c.vencimento BETWEEN ? AND ? AND l.conta_id IS NULL AND c.cancelada_em IS NULL''',
                                  (casa, mes + '-01', mes + '-31'))
         if any(possivelmente_duplicado(p, c) for c in existentes):
             raise ValueError('Há um lançamento com o mesmo nome neste mês. Vincule-o ao padrão.')
@@ -124,6 +124,6 @@ def vincular_ou_gerar(db, casa, mes, padrao_id, conta_id=None):
                                  VALUES(?,?,?,?,?,?,?,?,NULL,?,0,?,?,?)''',
                               (casa, p['tipo'], p['descricao'], p['categoria'], p['pessoa'], p['meio'],
                                vencimento_do_mes(mes, p['dia']), p['valor'], p['variavel'], p['tipo_conta_id'],
-                               1 if p['tipo'] == 'despesa' else None, p['conta_financeira_id'])).lastrowid
+                               1 if p['tipo'] == 'despesa' else None, p['conta_financeira_ativa_id'])).lastrowid
     db.execute('INSERT INTO padrao_lancamento(padrao_id,mes,conta_id) VALUES(?,?,?)', (padrao_id, mes, conta_id))
     return conta_id
